@@ -77,3 +77,13 @@ test("service constructors reject invalid endpoints and empty authentication dom
   assert.throws(() => new OAuth2Proxy(chart(), "bad", { ...auth, emailDomains: [] }), /emailDomains/);
   assert.throws(() => new OAuth2Proxy(chart(), "bad", { ...auth, host: "example.com/path" }), /plain names/);
 });
+
+test("a route-owned callback keeps the full OAuth service without creating an Ingress", () => {
+  const { ingressName, ingressClassName, tlsSecretName, ...service } = auth;
+  const before = chart(), after = chart();
+  new OAuth2Proxy(before, "auth", auth);
+  const proxy = new OAuth2Proxy(after, "auth", { ...service, createIngress: false });
+  assert.equal(proxy.deployment.kind, "Deployment");
+  assert.deepEqual(after.toJson(), before.toJson().filter(r => r.kind !== "Ingress"));
+  assert.throws(() => new OAuth2Proxy(chart(), "auth", service), /ingressName/);
+});

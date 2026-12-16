@@ -3,6 +3,8 @@
  */
 
 export { EnvoyGateway, type EnvoyGatewayConfig } from "./envoy/gateway";
+export { EnvoyHttpGateway, type EnvoyHttpGatewayConfig } from "./envoy/http-gateway";
+export { EnvoyGatewayNlb, envoyProxySelector, type EnvoyGatewayNlbConfig } from "./envoy/nlb";
 export { EnvoyTcpProxy, measuredFragments, measuredProxy } from "./envoy";
 export type { EnvoyTcpProxyConfig, EnvoyTcpRoute, EnvoyTlsFiles } from "./envoy";
 
@@ -19,6 +21,7 @@ export type {
 } from "./crossplane";
 
 export { CertManager } from "./cert-manager";
+export { gatewayHttpRoutes, preissueGatewayCertificates, type GatewayTlsConfig, type GatewayTlsHost } from "./cert-manager/gateway";
 export type { CertManagerConfig } from "./cert-manager";
 
 export { Keda, kedaValues } from "./keda";

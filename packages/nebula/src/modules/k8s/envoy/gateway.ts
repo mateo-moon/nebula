@@ -10,6 +10,9 @@ const archiveSha256 = "0f72c9050c33dbaab39b865e8cb5ed77f263720b22368eda4ce687077
 export interface EnvoyGatewayConfig {
   className: string;
   namespace?: string;
+  /** Set to false when another release owns the controller namespace. */
+  createNamespace?: boolean;
+  controllerResources?: { requests?: Record<string, string>; limits?: Record<string, string> };
   /** Local copy of the official v1.10.0 Helm archive for offline synthesis. */
   chartArchive?: string;
   nodeSelector?: Record<string, string>;
@@ -26,15 +29,20 @@ export class EnvoyGateway extends HelmModule<EnvoyGatewayConfig> {
     if (chartArchive && createHash("sha256").update(readFileSync(chartArchive)).digest("hex") !== archiveSha256) {
       throw new Error("Envoy Gateway chart archive does not match the v1.10.0 release");
     }
-    const ns = this.createNamespace(namespace);
-    ns.metadata.addAnnotation("argocd.argoproj.io/sync-wave", "-3");
+    if (this.config.createNamespace !== false) {
+      const ns = this.createNamespace(namespace);
+      ns.metadata.addAnnotation("argocd.argoproj.io/sync-wave", "-3");
+    }
     const helm = new Helm(this, "controller", {
       chart: chartArchive ?? upstreamChart,
       releaseName: "envoy-gateway",
       namespace,
       helmFlags: ["--include-crds"],
       values: {
-        deployment: { pod: { nodeSelector } },
+        deployment: {
+          pod: { nodeSelector },
+          ...(this.config.controllerResources && { envoyGateway: { resources: this.config.controllerResources } }),
+        },
         certgen: { job: { nodeSelector } },
       },
     });

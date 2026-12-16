@@ -15,6 +15,7 @@ import { Helm } from "cdk8s";
 import * as kplus from "cdk8s-plus-33";
 import { ClusterIssuer } from "#imports/cert-manager.io";
 import { HelmModule } from "../../../core";
+import { gatewaySolvers, type GatewayTlsConfig } from "./gateway";
 
 export interface CertManagerConfig {
   /** Namespace for cert-manager (defaults to cert-manager) */
@@ -53,6 +54,8 @@ export interface CertManagerConfig {
    * @default "nginx"
    */
   acmeIngressClassName?: string;
+  /** Select the named Gateway HTTP listeners for both ACME issuers and enable Gateway API support. */
+  acmeGateway?: GatewayTlsConfig;
 }
 
 export class CertManager extends HelmModule<CertManagerConfig> {
@@ -67,6 +70,18 @@ export class CertManager extends HelmModule<CertManagerConfig> {
 
     const namespaceName = this.config.namespace ?? "cert-manager";
 
+    const { acmeGateway, acmeIngressClassName } = this.config;
+    if (acmeGateway && (acmeIngressClassName !== undefined || this.config.createClusterIssuers === false)) {
+      throw new Error("acmeGateway requires managed ClusterIssuers and excludes acmeIngressClassName");
+    }
+    const controller = this.config.values?.config as { enableGatewayAPI?: boolean } | undefined;
+    if (acmeGateway && controller?.enableGatewayAPI === false) {
+      throw new Error("acmeGateway requires Gateway API support");
+    }
+    const solvers = acmeGateway ? gatewaySolvers(acmeGateway) : [
+      { http01: { ingress: { ingressClassName: acmeIngressClassName ?? "nginx" } } },
+    ];
+
     // Create namespace
     this.namespace = this.createNamespace(namespaceName);
 
@@ -77,10 +92,10 @@ export class CertManager extends HelmModule<CertManagerConfig> {
       "8.8.8.8:53",
       "8.8.4.4:53",
     ];
-    const acmeIngressClassName = this.config.acmeIngressClassName ?? "nginx";
 
     const defaultValues: Record<string, unknown> = {
       installCRDs: true,
+      ...(acmeGateway && { config: { enableGatewayAPI: true } }),
       prometheus: { enabled: true },
       webhook: {},
       cainjector: {},
@@ -125,9 +140,7 @@ export class CertManager extends HelmModule<CertManagerConfig> {
               email: this.config.acmeEmail,
               server: "https://acme-staging-v02.api.letsencrypt.org/directory",
               privateKeySecretRef: { name: "letsencrypt-stage-private-key" },
-              solvers: [
-                { http01: { ingress: { ingressClassName: acmeIngressClassName } } },
-              ],
+              solvers,
             },
           },
         },
@@ -141,9 +154,7 @@ export class CertManager extends HelmModule<CertManagerConfig> {
             email: this.config.acmeEmail,
             server: "https://acme-v02.api.letsencrypt.org/directory",
             privateKeySecretRef: { name: "letsencrypt-prod-private-key" },
-            solvers: [
-              { http01: { ingress: { ingressClassName: acmeIngressClassName } } },
-            ],
+            solvers,
           },
         },
       });

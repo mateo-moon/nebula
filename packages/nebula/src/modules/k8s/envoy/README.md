@@ -4,6 +4,47 @@
 
 `new EnvoyGateway(chart, "edge", { className: "edge" })` renders Envoy Gateway v1.10.0, its CRDs, and a GatewayClass using a ClusterIP data plane. Bind your Gateway to `gateway.gatewayClass.name` on the returned construct. Callers own their routes, certificates, network policies and external traffic publication. The default chart uses the official OCI manifest digest. For offline rendering, pass the official Helm archive as `chartArchive`. The module verifies its SHA-256 before rendering. Use server-side apply for the CRDs.
 
+### Gateway certificates
+
+Pass the same listener inventory to the independently reconciled Gateway and cert-manager charts.
+Each HTTP section selects its ACME solver. One section can serve several HTTPS hostnames.
+Every HTTPS listener gets a distinct local Secret and a Certificate owned by the annotated Gateway.
+
+```typescript
+import { CertManager, EnvoyGateway, EnvoyHttpGateway, type GatewayTlsConfig } from "nebula-cdk8s";
+
+const tls: GatewayTlsConfig = {
+  gateway: { namespace: "edge", name: "public" },
+  clusterIssuer: "letsencrypt-prod",
+  listeners: [{
+    name: "http", routeNamespace: "apps", redirectName: "redirect",
+    hosts: [{ name: "api", hostname: "api.example.test" }],
+  }],
+};
+
+const edge = new EnvoyGateway(gatewayChart, "controller", { className: "edge", namespace: "edge" });
+new EnvoyHttpGateway(gatewayChart, "public", { ...tls, gatewayClassName: edge.gatewayClass.name });
+new CertManager(issuerChart, "cert-manager", { acmeEmail: "admin@example.test", acmeGateway: tls });
+```
+
+Install Gateway API CRDs before starting cert-manager. The `acmeGateway` option enables Gateway
+support and configures both ACME ClusterIssuers. Omitting it preserves the Ingress solver.
+HTTP allows the application namespace and the local HTTP-01 solver. HTTPS allows only the
+application namespace. Backend routes and access policies remain caller-owned.
+
+If another release owns the controller namespace, use `createNamespace: false` on
+`EnvoyGateway`. An optional `EnvoyGatewayNlb` owns the Service for an AWS instance-target
+load balancer. Supply its existing name and scheme explicitly. Set `createIngress: false`
+on OAuth2 Proxy, the Kubernetes OIDC proxy or individual monitoring sinks when routes are
+managed separately. This preserves the Services, authentication data and receivers.
+
+For an existing HTTPS endpoint, keep the old listeners active while preparing local Secrets.
+The optional `preissueGatewayCertificates` helper emits native Certificates for a separate
+one-time release. Admit solver routes with `gatewayHttpRoutes` on the existing HTTP listener.
+Wait for issuance and verify that deleting the temporary Certificates will retain their
+Secrets. Withdraw those Certificates before enabling the [Gateway annotation](https://cert-manager.io/docs/usage/gateway/).
+Verify the resulting controller ownership and readiness before retiring the old references.
+
 ## TCP mutual TLS
 
 `EnvoyTcpProxy` builds a sidecar container and inline bootstrap for a paired

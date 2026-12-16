@@ -30,3 +30,19 @@ test("the official chart bootstraps certificates before serving private routes",
   assert.deepEqual(job.spec.template.spec.nodeSelector, nodeSelector);
   assert.ok(!resources.some(r => r.metadata.annotations?.["helm.sh/hook"]));
 });
+
+test("the controller can use a separately managed namespace with explicit resource requests", {
+  skip: !process.env.ENVOY_GATEWAY_CHART,
+}, () => {
+  const chart = new Chart(new App(), "gateway");
+  new EnvoyGateway(chart, "edge", {
+    className: "edge", namespace: "retained", createNamespace: false, chartArchive: process.env.ENVOY_GATEWAY_CHART,
+    controllerResources: { requests: { cpu: "60m" } },
+  });
+  const resources = chart.toJson();
+  assert.ok(!resources.some(r => r.kind === "Namespace"));
+  const deployment = resources.find(r => r.kind === "Deployment" && r.metadata.name === "envoy-gateway")!;
+  assert.equal(deployment.metadata.namespace, "retained");
+  const controller = deployment.spec.template.spec.containers.find((c: any) => c.name === "envoy-gateway");
+  assert.deepEqual(controller.resources.requests, { cpu: "60m", memory: "256Mi" });
+});

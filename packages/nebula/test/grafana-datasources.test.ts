@@ -138,3 +138,21 @@ test("ingestion endpoints hash held passwords cheaply, keep external hashes and 
     assert.throws(() => new PrometheusOperator(new Chart(new App(), "t2"), "m", { promtail: { enabled: false }, prometheusRw: { host: "metrics.example.test" } }), /needs accounts or authHtpasswd/);
   });
 });
+
+test("external routes keep both sink credentials and the remote write receiver", () => {
+  withStubHelm(valuesOf => {
+    const chart = Testing.chart();
+    const authHtpasswd = "client:$2y$12$" + "a".repeat(53);
+    new PrometheusOperator(chart, "monitoring", {
+      promtail: { enabled: false },
+      prometheusRw: { createIngress: false, host: "metrics.example.test", authHtpasswd },
+      lokiPush: { createIngress: false, host: "logs.example.test", authHtpasswd },
+    });
+    const objects = Testing.synth(chart), credentials = named(objects, "Secret");
+    assert.ok(!objects.some(o => o.kind === "Ingress"));
+    for (const key of ["prometheus-rw-auth", "loki-push-auth"]) {
+      assert.equal(credentials[key].stringData.auth.trim(), authHtpasswd);
+    }
+    assert.equal(valuesOf("prometheus").prometheus.prometheusSpec.enableRemoteWriteReceiver, true);
+  });
+});

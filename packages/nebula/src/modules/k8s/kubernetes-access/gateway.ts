@@ -13,12 +13,13 @@ import { KUBERNETES_OIDC_TOKEN_LIFETIME_SECONDS } from "./workload-identity";
 
 export const KUBERNETES_OIDC_ENVOY_IMAGE = "docker.io/envoyproxy/envoy:v1.40.1@sha256:713bb146f1a7c97ebc70e13d259f77ff36f2c5d00f3145677816af5af9bd1530";
 
-/** Uses the existing ingress and public TLS issuer; creates no load balancer,
- * cloud role, certificate credential or identity-provider client secret. */
+/** Expose the API proxy through an Ingress or an independently managed route. */
 export interface KubernetesOidcGatewayConfig extends KubernetesOidcIdentityConfig {
   namespace: string;
-  ingressClassName: string;
-  clusterIssuer: string;
+  /** Defaults to true for existing Ingress-based deployments. */
+  createIngress?: boolean;
+  ingressClassName?: string;
+  clusterIssuer?: string;
   backend: { host: string; port: number; serverName: string; caSecret: { name: string; key: string } };
   /** Labels shared by the Deployment, Service and disruption budget selectors. */
   podLabels?: Record<string, string>;
@@ -37,6 +38,9 @@ export class KubernetesOidcGateway extends BaseConstruct<KubernetesOidcGatewayCo
   constructor(scope: Construct, id: string, config: KubernetesOidcGatewayConfig) {
     super(scope, id, config);
     const c = this.config;
+    if (c.createIngress !== false && (!c.ingressClassName || !c.clusterIssuer)) {
+      throw new Error("KubernetesOidcGateway Ingress requires ingressClassName and clusterIssuer");
+    }
     this.identity = new KubernetesOidcIdentity(c);
     const { backend } = c;
     if (!isDnsName(backend.host) || !isDnsName(backend.serverName) ||
@@ -98,11 +102,11 @@ export class KubernetesOidcGateway extends BaseConstruct<KubernetesOidcGatewayCo
         metadata: metadata(),
         spec: { type: "ClusterIP", selector: labels, ports: [{ name: "http", port: 8080, targetPort: http }] },
       }),
-      new KubeIngress(this, `${name}-ingress`, {
+      ...(c.createIngress === false ? [] : [new KubeIngress(this, `${name}-ingress`, {
         metadata: {
           ...metadata(),
           annotations: {
-            "cert-manager.io/cluster-issuer": c.clusterIssuer,
+            "cert-manager.io/cluster-issuer": c.clusterIssuer!,
             "external-dns.alpha.kubernetes.io/hostname": c.hostname,
             "nginx.ingress.kubernetes.io/proxy-read-timeout": streamSeconds,
             "nginx.ingress.kubernetes.io/proxy-send-timeout": streamSeconds,
@@ -117,7 +121,7 @@ export class KubernetesOidcGateway extends BaseConstruct<KubernetesOidcGatewayCo
             path: "/", pathType: "Prefix", backend: { service: { name, port: { name: "http" } } },
           }] } }],
         },
-      }),
+      })]),
       new KubePodDisruptionBudget(this, `${name}-pdb`, {
         metadata: metadata(),
         spec: { minAvailable: IntOrString.fromNumber(1), selector: { matchLabels: labels } },
