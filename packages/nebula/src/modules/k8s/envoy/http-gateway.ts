@@ -2,8 +2,16 @@ import { ApiObject } from "cdk8s";
 import type { Construct } from "constructs";
 import { BaseConstruct } from "../../../core";
 import {
-  gatewayHttpRoutes, gatewaySecretName, validateGatewayTls, type GatewayTlsConfig,
+  gatewaySecretName, validateGatewayTls, type GatewayTlsConfig,
 } from "../cert-manager/gateway";
+
+/** Temporary solver routes live with the Certificate. HTTPS routes stay in the application namespace. */
+function gatewayHttpRoutes(routeNamespace: string, gatewayNamespace: string) {
+  if (routeNamespace === gatewayNamespace) return { namespaces: { from: "Same" } };
+  return { namespaces: { from: "Selector", selector: { matchExpressions: [{
+    key: "kubernetes.io/metadata.name", operator: "In", values: [routeNamespace, gatewayNamespace],
+  }] } } };
+}
 
 export interface EnvoyHttpGatewayConfig extends GatewayTlsConfig {
   gatewayClassName: string;

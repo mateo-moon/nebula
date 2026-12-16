@@ -38,13 +38,6 @@ load balancer. Supply its existing name and scheme explicitly. Set `createIngres
 on OAuth2 Proxy, the Kubernetes OIDC proxy or individual monitoring sinks when routes are
 managed separately. This preserves the Services, authentication data and receivers.
 
-For an existing HTTPS endpoint, keep the old listeners active while preparing local Secrets.
-The optional `preissueGatewayCertificates` helper emits native Certificates for a separate
-one-time release. Admit solver routes with `gatewayHttpRoutes` on the existing HTTP listener.
-Wait for issuance and verify that deleting the temporary Certificates will retain their
-Secrets. Withdraw those Certificates before enabling the [Gateway annotation](https://cert-manager.io/docs/usage/gateway/).
-Verify the resulting controller ownership and readiness before retiring the old references.
-
 ## TCP mutual TLS
 
 `EnvoyTcpProxy` builds a sidecar container and inline bootstrap for a paired

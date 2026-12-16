@@ -21,7 +21,7 @@ export type {
 } from "./crossplane";
 
 export { CertManager } from "./cert-manager";
-export { gatewayHttpRoutes, preissueGatewayCertificates, type GatewayTlsConfig, type GatewayTlsHost } from "./cert-manager/gateway";
+export type { GatewayTlsConfig, GatewayTlsHost } from "./cert-manager/gateway";
 export type { CertManagerConfig } from "./cert-manager";
 
 export { Keda, kedaValues } from "./keda";

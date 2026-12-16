@@ -1,5 +1,4 @@
-import type { Construct } from "constructs";
-import { Certificate, type ClusterIssuerSpecAcmeSolvers } from "#imports/cert-manager.io";
+import type { ClusterIssuerSpecAcmeSolvers } from "#imports/cert-manager.io";
 
 export interface GatewayTlsHost {
   /** HTTPS listener section name. */
@@ -47,14 +46,6 @@ export function validateGatewayTls(config: GatewayTlsConfig): void {
   }
 }
 
-/** Temporary solver routes live with the Certificate. HTTPS routes stay in the application namespace. */
-export function gatewayHttpRoutes(routeNamespace: string, gatewayNamespace: string) {
-  if (routeNamespace === gatewayNamespace) return { namespaces: { from: "Same" } };
-  return { namespaces: { from: "Selector", selector: { matchExpressions: [{
-    key: "kubernetes.io/metadata.name", operator: "In", values: [routeNamespace, gatewayNamespace],
-  }] } } };
-}
-
 export function gatewaySolvers(config: GatewayTlsConfig): ClusterIssuerSpecAcmeSolvers[] {
   validateGatewayTls(config);
   return config.listeners.map(listener => ({
@@ -62,21 +53,5 @@ export function gatewaySolvers(config: GatewayTlsConfig): ClusterIssuerSpecAcmeS
     http01: { gatewayHttpRoute: { parentRefs: [{
       group: "gateway.networking.k8s.io", kind: "Gateway", ...config.gateway, sectionName: listener.name,
     }] } },
-  }));
-}
-
-/** Optional one-time issuance while existing HTTPS listeners still use their original Secrets.
- * Withdraw these Certificates and verify Secret retention before enabling the Gateway shim. */
-export function preissueGatewayCertificates(scope: Construct, config: GatewayTlsConfig, annotations?: Record<string, string>) {
-  validateGatewayTls(config);
-  return config.listeners.flatMap(listener => listener.hosts.map(host => {
-    const name = gatewaySecretName(host);
-    return new Certificate(scope, "certificate-" + name, {
-      metadata: { namespace: config.gateway.namespace, name, annotations },
-      spec: {
-        secretName: name, dnsNames: [host.hostname],
-        issuerRef: { group: "cert-manager.io", kind: "ClusterIssuer", name: config.clusterIssuer },
-      },
-    });
   }));
 }

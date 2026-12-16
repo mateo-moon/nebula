@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Testing } from "cdk8s";
 import { CertManager } from "../src/modules/k8s/cert-manager";
-import { preissueGatewayCertificates, type GatewayTlsConfig } from "../src/modules/k8s/cert-manager/gateway";
+import type { GatewayTlsConfig } from "../src/modules/k8s/cert-manager/gateway";
 import { EnvoyHttpGateway } from "../src/modules/k8s/envoy/http-gateway";
 import { EnvoyGatewayNlb } from "../src/modules/k8s/envoy/nlb";
 import { withStubHelm } from "./helm-stub";
@@ -86,21 +86,6 @@ test("same-namespace redirects use a local parent reference", () => {
   assert.deepEqual(redirect.spec.parentRefs, [{
     group: parent.group, kind: "Gateway", name: parent.name, sectionName: parent.sectionName,
   }]);
-});
-
-test("the optional one-time requests use exactly the future local Certificate and Secret names", () => {
-  const chart = Testing.chart();
-  preissueGatewayCertificates(chart, tls);
-  const resources = Testing.synth(chart);
-  assert.equal(resources.length, 2);
-  for (const [i, cert] of resources.entries()) {
-    assert.equal(cert.kind, "Certificate");
-    assert.equal(cert.metadata.namespace, "edge");
-    assert.equal(cert.metadata.name, dnsNames[i] + "-tls");
-    assert.equal(cert.spec.secretName, cert.metadata.name);
-    assert.deepEqual(cert.spec.dnsNames, [dnsNames[i]]);
-    assert.equal(cert.spec.issuerRef.name, tls.clusterIssuer);
-  }
 });
 
 test("ambiguous listener and certificate ownership is rejected before synthesis", () => {
