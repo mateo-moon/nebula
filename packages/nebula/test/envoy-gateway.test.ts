@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { App, Chart } from "cdk8s";
 import { EnvoyGateway } from "../src/modules/k8s/envoy/gateway";
+import { EnvoyGatewayNlb } from "../src/modules/k8s/envoy/nlb";
 
 test("an incorrect offline chart is rejected before invoking Helm", () => {
   const chart = new Chart(new App(), "validation");
@@ -45,4 +46,24 @@ test("the controller can use a separately managed namespace with explicit resour
   assert.equal(deployment.metadata.namespace, "retained");
   const controller = deployment.spec.template.spec.containers.find((c: any) => c.name === "envoy-gateway");
   assert.deepEqual(controller.resources.requests, { cpu: "60m", memory: "256Mi" });
+});
+
+test("a separately managed NLB retains its service identity and selects the named Gateway", () => {
+  const gateway = { namespace: "edge", name: "public" };
+  const dnsNames = ["api.example.test", "alias.example.test"];
+  for (const crossZone of [true, false]) {
+    const chart = new Chart(new App(), "public");
+    new EnvoyGatewayNlb(chart, "nlb", { gateway, createNamespace: true,
+      serviceName: "retained-service", scheme: "internet-facing", hostnames: dnsNames, crossZone });
+    const [ns, service] = chart.toJson();
+    assert.equal(ns.metadata.name, "edge");
+    assert.equal(service.metadata.name, "retained-service");
+    assert.equal(service.metadata.namespace, "edge");
+    assert.equal(service.metadata.annotations["external-dns.alpha.kubernetes.io/hostname"], dnsNames.join(","));
+    assert.equal(service.metadata.annotations["service.beta.kubernetes.io/aws-load-balancer-attributes"],
+      crossZone ? "load_balancing.cross_zone.enabled=true" : undefined);
+    assert.equal(service.spec.selector["gateway.envoyproxy.io/owning-gateway-name"], gateway.name);
+    assert.equal(service.spec.externalTrafficPolicy, "Local");
+    assert.deepEqual(service.spec.ports.map((p: any) => [p.port, p.targetPort]), [[80, 10080], [443, 10443]]);
+  }
 });

@@ -6,31 +6,13 @@
 
 ### Gateway certificates
 
-Pass the same listener inventory to the independently reconciled Gateway and cert-manager charts.
-Each HTTP section selects its ACME solver. One section can serve several HTTPS hostnames.
-Every HTTPS listener gets a distinct local Secret and a Certificate owned by the annotated Gateway.
+Install the Gateway API CRDs before starting cert-manager. Set `values.config.enableGatewayAPI`
+to `true` on `CertManager` and pass the native [HTTP-01 solvers](https://cert-manager.io/docs/configuration/acme/http01/)
+in `acmeSolvers`. Both ACME issuers use those solvers. Omitting them preserves the Ingress default.
 
-```typescript
-import { CertManager, EnvoyGateway, EnvoyHttpGateway, type GatewayTlsConfig } from "nebula-cdk8s";
-
-const tls: GatewayTlsConfig = {
-  gateway: { namespace: "edge", name: "public" },
-  clusterIssuer: "letsencrypt-prod",
-  listeners: [{
-    name: "http", routeNamespace: "apps", redirectName: "redirect",
-    hosts: [{ name: "api", hostname: "api.example.test" }],
-  }],
-};
-
-const edge = new EnvoyGateway(gatewayChart, "controller", { className: "edge", namespace: "edge" });
-new EnvoyHttpGateway(gatewayChart, "public", { ...tls, gatewayClassName: edge.gatewayClass.name });
-new CertManager(issuerChart, "cert-manager", { acmeEmail: "admin@example.test", acmeGateway: tls });
-```
-
-Install Gateway API CRDs before starting cert-manager. The `acmeGateway` option enables Gateway
-support and configures both ACME ClusterIssuers. Omitting it preserves the Ingress solver.
-HTTP allows the application namespace and the local HTTP-01 solver. HTTPS allows only the
-application namespace. Backend routes and access policies remain caller-owned.
+[Annotate the Gateway](https://cert-manager.io/docs/usage/gateway/) with `cert-manager.io/cluster-issuer`.
+Use a distinct local Secret reference on each HTTPS listener for separate certificates.
+Allow HTTP-01 solver routes from the Gateway namespace on the selected HTTP listener.
 
 If another release owns the controller namespace, use `createNamespace: false` on
 `EnvoyGateway`. An optional `EnvoyGatewayNlb` owns the Service for an AWS instance-target

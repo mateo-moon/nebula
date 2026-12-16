@@ -13,9 +13,8 @@
 import { Construct } from "constructs";
 import { Helm } from "cdk8s";
 import * as kplus from "cdk8s-plus-33";
-import { ClusterIssuer } from "#imports/cert-manager.io";
+import { ClusterIssuer, type ClusterIssuerSpecAcmeSolvers } from "#imports/cert-manager.io";
 import { HelmModule } from "../../../core";
-import { gatewaySolvers, type GatewayTlsConfig } from "./gateway";
 
 export interface CertManagerConfig {
   /** Namespace for cert-manager (defaults to cert-manager) */
@@ -54,8 +53,8 @@ export interface CertManagerConfig {
    * @default "nginx"
    */
   acmeIngressClassName?: string;
-  /** Select the named Gateway HTTP listeners for both ACME issuers and enable Gateway API support. */
-  acmeGateway?: GatewayTlsConfig;
+  /** Native solvers for both ACME issuers. Overrides the default acmeIngressClassName solver. */
+  acmeSolvers?: ClusterIssuerSpecAcmeSolvers[];
 }
 
 export class CertManager extends HelmModule<CertManagerConfig> {
@@ -70,18 +69,6 @@ export class CertManager extends HelmModule<CertManagerConfig> {
 
     const namespaceName = this.config.namespace ?? "cert-manager";
 
-    const { acmeGateway, acmeIngressClassName } = this.config;
-    if (acmeGateway && (acmeIngressClassName !== undefined || this.config.createClusterIssuers === false)) {
-      throw new Error("acmeGateway requires managed ClusterIssuers and excludes acmeIngressClassName");
-    }
-    const controller = this.config.values?.config as { enableGatewayAPI?: boolean } | undefined;
-    if (acmeGateway && controller?.enableGatewayAPI === false) {
-      throw new Error("acmeGateway requires Gateway API support");
-    }
-    const solvers = acmeGateway ? gatewaySolvers(acmeGateway) : [
-      { http01: { ingress: { ingressClassName: acmeIngressClassName ?? "nginx" } } },
-    ];
-
     // Create namespace
     this.namespace = this.createNamespace(namespaceName);
 
@@ -95,7 +82,6 @@ export class CertManager extends HelmModule<CertManagerConfig> {
 
     const defaultValues: Record<string, unknown> = {
       installCRDs: true,
-      ...(acmeGateway && { config: { enableGatewayAPI: true } }),
       prometheus: { enabled: true },
       webhook: {},
       cainjector: {},
@@ -123,6 +109,10 @@ export class CertManager extends HelmModule<CertManagerConfig> {
 
     // Create ClusterIssuers
     if (this.config.createClusterIssuers !== false) {
+      const solvers = this.config.acmeSolvers ?? [
+        { http01: { ingress: { ingressClassName: this.config.acmeIngressClassName ?? "nginx" } } },
+      ];
+
       // Self-signed issuer
       this.selfsignedIssuer = new ClusterIssuer(this, "selfsigned-issuer", {
         metadata: { name: "selfsigned" },
