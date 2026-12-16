@@ -14,11 +14,10 @@ in `acmeSolvers`. Both ACME issuers use those solvers. Omitting them preserves t
 Use a distinct local Secret reference on each HTTPS listener for separate certificates.
 Allow HTTP-01 solver routes from the Gateway namespace on the selected HTTP listener.
 
-If another release owns the controller namespace, use `createNamespace: false` on
-`EnvoyGateway`. An optional `EnvoyGatewayNlb` owns the Service for an AWS instance-target
-load balancer. Supply its existing name and scheme explicitly. Set `createIngress: false`
-on OAuth2 Proxy, the Kubernetes OIDC proxy or individual monitoring sinks when routes are
-managed separately. This preserves the Services, authentication data and receivers.
+Use `EnvoyGateway.values` for controller Helm settings. Configure the data plane Service
+through [EnvoyProxy](https://gateway.envoyproxy.io/v1.10/tasks/operations/customize-envoyproxy/).
+Set `createIngress: false` on OAuth2 Proxy, the Kubernetes OIDC proxy or individual
+monitoring sinks when their routes are managed separately.
 
 ## TCP mutual TLS
 

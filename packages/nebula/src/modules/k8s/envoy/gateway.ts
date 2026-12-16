@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { ApiObject, Helm, JsonPatch } from "cdk8s";
 import type { Construct } from "constructs";
+import { deepmerge } from "deepmerge-ts";
 import { HelmModule } from "../../../core";
 
 const upstreamChart = "oci://docker.io/envoyproxy/gateway-helm@sha256:dcb82a14c04b426615a71d97222c7edf9f5ff58b800d241e71ac5784ae6dc7b7";
@@ -10,12 +11,11 @@ const archiveSha256 = "0f72c9050c33dbaab39b865e8cb5ed77f263720b22368eda4ce687077
 export interface EnvoyGatewayConfig {
   className: string;
   namespace?: string;
-  /** Set to false when another release owns the controller namespace. */
-  createNamespace?: boolean;
-  controllerResources?: { requests?: Record<string, string>; limits?: Record<string, string> };
   /** Local copy of the official v1.10.0 Helm archive for offline synthesis. */
   chartArchive?: string;
   nodeSelector?: Record<string, string>;
+  /** Helm values for the Envoy Gateway controller chart. */
+  values?: Record<string, unknown>;
 }
 
 /** Installs the Gateway API controller and a ClusterIP-only data-plane class.
@@ -29,22 +29,17 @@ export class EnvoyGateway extends HelmModule<EnvoyGatewayConfig> {
     if (chartArchive && createHash("sha256").update(readFileSync(chartArchive)).digest("hex") !== archiveSha256) {
       throw new Error("Envoy Gateway chart archive does not match the v1.10.0 release");
     }
-    if (this.config.createNamespace !== false) {
-      const ns = this.createNamespace(namespace);
-      ns.metadata.addAnnotation("argocd.argoproj.io/sync-wave", "-3");
-    }
+    const ns = this.createNamespace(namespace);
+    ns.metadata.addAnnotation("argocd.argoproj.io/sync-wave", "-3");
     const helm = new Helm(this, "controller", {
       chart: chartArchive ?? upstreamChart,
       releaseName: "envoy-gateway",
       namespace,
       helmFlags: ["--include-crds"],
-      values: {
-        deployment: {
-          pod: { nodeSelector },
-          ...(this.config.controllerResources && { envoyGateway: { resources: this.config.controllerResources } }),
-        },
+      values: deepmerge({
+        deployment: { pod: { nodeSelector } },
         certgen: { job: { nodeSelector } },
-      },
+      }, this.config.values ?? {}),
     });
     // The chart's pre-install job needs its namespace and RBAC first. Keep its
     // prerequisites as ordinary resources and run certgen before the controller.

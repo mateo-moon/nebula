@@ -3,7 +3,6 @@
  */
 
 export { EnvoyGateway, type EnvoyGatewayConfig } from "./envoy/gateway";
-export { EnvoyGatewayNlb, envoyProxySelector, type EnvoyGatewayNlbConfig } from "./envoy/nlb";
 export { EnvoyTcpProxy, measuredFragments, measuredProxy } from "./envoy";
 export type { EnvoyTcpProxyConfig, EnvoyTcpRoute, EnvoyTlsFiles } from "./envoy";
 
