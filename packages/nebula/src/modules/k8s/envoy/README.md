@@ -17,7 +17,9 @@ Allow HTTP-01 solver routes from the Gateway namespace on the selected HTTP list
 Use `EnvoyGateway.values` for controller Helm settings. Configure the data plane Service
 through [EnvoyProxy](https://gateway.envoyproxy.io/v1.10/tasks/operations/customize-envoyproxy/).
 Set `createIngress: false` on OAuth2 Proxy, the Kubernetes OIDC proxy or individual
-monitoring sinks when their routes are managed separately.
+monitoring sinks when their routes are managed separately. For a full-site OAuth2
+Proxy, set `upstream` to the application Service and use `hostOnlyCookie` for
+`__Host-` cookies. Provider-specific options can go in `extraArgs`.
 
 ## TCP mutual TLS
 

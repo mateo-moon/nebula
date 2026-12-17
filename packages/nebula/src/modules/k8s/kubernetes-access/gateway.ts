@@ -38,9 +38,6 @@ export class KubernetesOidcGateway extends BaseConstruct<KubernetesOidcGatewayCo
   constructor(scope: Construct, id: string, config: KubernetesOidcGatewayConfig) {
     super(scope, id, config);
     const c = this.config;
-    if (c.createIngress !== false && (!c.ingressClassName || !c.clusterIssuer)) {
-      throw new Error("KubernetesOidcGateway Ingress requires ingressClassName and clusterIssuer");
-    }
     this.identity = new KubernetesOidcIdentity(c);
     const { backend } = c;
     if (!isDnsName(backend.host) || !isDnsName(backend.serverName) ||
@@ -50,7 +47,6 @@ export class KubernetesOidcGateway extends BaseConstruct<KubernetesOidcGatewayCo
     const name = `kubernetes-oidc-${c.cluster}`;
     const labels = c.podLabels ?? { "app.kubernetes.io/name": "kubernetes-oidc-access", "nebula.io/target-cluster": c.cluster };
     const metadata = () => ({ name, namespace: c.namespace, labels });
-    const streamSeconds = String(c.maxStreamDurationSeconds ?? KUBERNETES_OIDC_TOKEN_LIFETIME_SECONDS);
     const envoyConfig = stringify(new EnvoyJwtProxy({
       issuers: { workforce: c.workforce, ...(c.workload ? { workload: c.workload } : {}) },
       backend: { ...backend, caFile: `${caDirectory}/ca.crt` },
@@ -102,11 +98,17 @@ export class KubernetesOidcGateway extends BaseConstruct<KubernetesOidcGatewayCo
         metadata: metadata(),
         spec: { type: "ClusterIP", selector: labels, ports: [{ name: "http", port: 8080, targetPort: http }] },
       }),
-      ...(c.createIngress === false ? [] : [new KubeIngress(this, `${name}-ingress`, {
+    ];
+    if (c.createIngress !== false) {
+      if (!c.ingressClassName || !c.clusterIssuer) {
+        throw new Error("KubernetesOidcGateway Ingress requires ingressClassName and clusterIssuer");
+      }
+      const streamSeconds = String(c.maxStreamDurationSeconds ?? KUBERNETES_OIDC_TOKEN_LIFETIME_SECONDS);
+      this.resources.push(new KubeIngress(this, `${name}-ingress`, {
         metadata: {
           ...metadata(),
           annotations: {
-            "cert-manager.io/cluster-issuer": c.clusterIssuer!,
+            "cert-manager.io/cluster-issuer": c.clusterIssuer,
             "external-dns.alpha.kubernetes.io/hostname": c.hostname,
             "nginx.ingress.kubernetes.io/proxy-read-timeout": streamSeconds,
             "nginx.ingress.kubernetes.io/proxy-send-timeout": streamSeconds,
@@ -121,11 +123,11 @@ export class KubernetesOidcGateway extends BaseConstruct<KubernetesOidcGatewayCo
             path: "/", pathType: "Prefix", backend: { service: { name, port: { name: "http" } } },
           }] } }],
         },
-      })]),
-      new KubePodDisruptionBudget(this, `${name}-pdb`, {
-        metadata: metadata(),
-        spec: { minAvailable: IntOrString.fromNumber(1), selector: { matchLabels: labels } },
-      }),
-    ];
+      }));
+    }
+    this.resources.push(new KubePodDisruptionBudget(this, `${name}-pdb`, {
+      metadata: metadata(),
+      spec: { minAvailable: IntOrString.fromNumber(1), selector: { matchLabels: labels } },
+    }));
   }
 }

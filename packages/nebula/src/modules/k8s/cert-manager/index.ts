@@ -69,11 +69,8 @@ export class CertManager extends HelmModule<CertManagerConfig> {
 
     const namespaceName = this.config.namespace ?? "cert-manager";
 
-    // Create namespace
     this.namespace = this.createNamespace(namespaceName);
 
-    // Use external DNS servers for ACME HTTP-01 challenge self-checks by default.
-    // GKE's internal DNS (via metadata server) can return SERVFAIL for newly created domains.
     const useExternalDns = this.config.useExternalDnsForAcme !== false;
     const acmeSolverNameservers = this.config.acmeHttp01SolverNameservers ?? [
       "8.8.8.8:53",
@@ -98,56 +95,35 @@ export class CertManager extends HelmModule<CertManagerConfig> {
       chart: "cert-manager",
       releaseName: "cert-manager",
       repo: this.config.repository ?? "https://charts.jetstack.io",
-      // v1.20.2 is exactly clusterctl v1.12/v1.13's bundled default
-      // (CertManagerDefaultVersion), so the pivot's clusterctl never
-      // delete/reinstalls cert-manager (CRD churn) during init/move. Also lifts
-      // off v1.19.3, which predates the GHSA-8rvj-mm4h-c258 fix.
+      // Keep the chart aligned with clusterctl during management cluster pivots.
       version: this.config.version ?? "v1.20.2",
       defaultValues,
       values: this.config.values,
     });
 
-    // Create ClusterIssuers
     if (this.config.createClusterIssuers !== false) {
       const solvers = this.config.acmeSolvers ?? [
         { http01: { ingress: { ingressClassName: this.config.acmeIngressClassName ?? "nginx" } } },
       ];
 
-      // Self-signed issuer
       this.selfsignedIssuer = new ClusterIssuer(this, "selfsigned-issuer", {
         metadata: { name: "selfsigned" },
         spec: { selfSigned: {} },
       });
 
-      // Let's Encrypt staging
-      this.letsencryptStageIssuer = new ClusterIssuer(
-        this,
-        "letsencrypt-stage",
-        {
-          metadata: { name: "letsencrypt-stage" },
-          spec: {
-            acme: {
-              email: this.config.acmeEmail,
-              server: "https://acme-staging-v02.api.letsencrypt.org/directory",
-              privateKeySecretRef: { name: "letsencrypt-stage-private-key" },
-              solvers,
-            },
-          },
-        },
-      );
-
-      // Let's Encrypt production
-      this.letsencryptProdIssuer = new ClusterIssuer(this, "letsencrypt-prod", {
-        metadata: { name: "letsencrypt-prod" },
+      const acmeIssuer = (name: string, server: string) => new ClusterIssuer(this, name, {
+        metadata: { name },
         spec: {
           acme: {
             email: this.config.acmeEmail,
-            server: "https://acme-v02.api.letsencrypt.org/directory",
-            privateKeySecretRef: { name: "letsencrypt-prod-private-key" },
+            server,
+            privateKeySecretRef: { name: `${name}-private-key` },
             solvers,
           },
         },
       });
+      this.letsencryptStageIssuer = acmeIssuer("letsencrypt-stage", "https://acme-staging-v02.api.letsencrypt.org/directory");
+      this.letsencryptProdIssuer = acmeIssuer("letsencrypt-prod", "https://acme-v02.api.letsencrypt.org/directory");
     }
   }
 }

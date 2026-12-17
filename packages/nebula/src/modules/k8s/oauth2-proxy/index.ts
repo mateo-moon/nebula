@@ -14,6 +14,11 @@ export interface OAuth2ProxyConfig {
   emailDomains: readonly string[];
   host: string;
   port: number;
+  /** Defaults to the static response used for external authentication. */
+  upstream?: string;
+  /** Omit the Domain attribute, required for cookies with a __Host- prefix. */
+  hostOnlyCookie?: boolean;
+  extraArgs?: readonly string[];
   tlsSecretName?: string;
   ingressClassName?: string;
   credentials: { clientId: string; clientSecret: string; cookieSecret: string };
@@ -50,8 +55,10 @@ export class OAuth2Proxy extends Construct {
         args: [
           `--provider=${config.provider}`, ...config.emailDomains.map(domain => `--email-domain=${domain}`),
           `--http-address=0.0.0.0:${port}`, "--reverse-proxy=true", "--cookie-secure=true",
-          `--cookie-domain=${host}`, `--whitelist-domain=${host}`, `--redirect-url=https://${host}/oauth2/callback`,
-          "--upstream=static://200", "--skip-provider-button=true", "--set-xauthrequest=true",
+          ...(config.hostOnlyCookie ? [] : [`--cookie-domain=${host}`]),
+          `--whitelist-domain=${host}`, `--redirect-url=https://${host}/oauth2/callback`,
+          `--upstream=${config.upstream ?? "static://200"}`, "--skip-provider-button=true", "--set-xauthrequest=true",
+          ...(config.extraArgs ?? []),
         ],
         env: [
           { name: "OAUTH2_PROXY_CLIENT_ID", valueFrom: { secretKeyRef: { name: secretName, key: "client-id" } } },

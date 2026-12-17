@@ -78,7 +78,7 @@ test("service constructors reject invalid endpoints and empty authentication dom
   assert.throws(() => new OAuth2Proxy(chart(), "bad", { ...auth, host: "example.com/path" }), /plain names/);
 });
 
-test("a route-owned callback keeps the full OAuth service without creating an Ingress", () => {
+test("OAuth2 Proxy can delegate the callback route without changing the Service", () => {
   const { ingressName, ingressClassName, tlsSecretName, ...service } = auth;
   const before = chart(), after = chart();
   new OAuth2Proxy(before, "auth", auth);
@@ -86,4 +86,16 @@ test("a route-owned callback keeps the full OAuth service without creating an In
   assert.equal(proxy.deployment.kind, "Deployment");
   assert.deepEqual(after.toJson(), before.toJson().filter(r => r.kind !== "Ingress"));
   assert.throws(() => new OAuth2Proxy(chart(), "auth", service), /ingressName/);
+});
+
+test("OAuth2 Proxy forwards to a configured upstream with host-only cookies", () => {
+  const app = chart();
+  const proxy = new OAuth2Proxy(app, "auth", {
+    ...auth, createIngress: false, hostOnlyCookie: true,
+    upstream: "http://web:8080/", extraArgs: ["--cookie-name=__Host-console"],
+  });
+  const args: string[] = proxy.deployment.toJson().spec.template.spec.containers[0].args;
+  assert.deepEqual(args.filter(arg => arg.startsWith("--upstream=")), ["--upstream=http://web:8080/"]);
+  assert.ok(!args.some(arg => arg.startsWith("--cookie-domain=")));
+  assert.ok(args.includes("--cookie-name=__Host-console"));
 });
