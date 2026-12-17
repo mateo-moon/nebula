@@ -171,6 +171,8 @@ export interface PromtailValues {
  * cluster-internal). Also flips `enableRemoteWriteReceiver` on Prometheus.
  */
 export interface PrometheusRwIngressConfig {
+  /** Keep the sink and auth Secret when a separate route owns public access. */
+  createIngress?: boolean;
   /** Public hostname, e.g. "prometheus-rw.example.com" (external-dns + TLS). */
   host: string;
   /**
@@ -203,6 +205,8 @@ export interface PrometheusRwIngressConfig {
  * present in both).
  */
 export interface LokiPushIngressConfig {
+  /** Keep the sink and auth Secret when a separate route owns public access. */
+  createIngress?: boolean;
   /** Public hostname, e.g. "loki.example.com" (external-dns + TLS). */
   host: string;
   /**
@@ -1077,7 +1081,7 @@ export class PrometheusOperator extends HelmModule<PrometheusOperatorConfig> {
         stringData: { auth: sinkHtpasswd(rw) },
       });
 
-      new ApiObject(this, "prometheus-rw-ingress", {
+      if (rw.createIngress !== false) new ApiObject(this, "prometheus-rw-ingress", {
         apiVersion: "networking.k8s.io/v1",
         kind: "Ingress",
         metadata: {
@@ -1134,7 +1138,7 @@ export class PrometheusOperator extends HelmModule<PrometheusOperatorConfig> {
         stringData: { auth: sinkHtpasswd(push) },
       });
 
-      new ApiObject(this, "loki-push-ingress", {
+      if (push.createIngress !== false) new ApiObject(this, "loki-push-ingress", {
         apiVersion: "networking.k8s.io/v1",
         kind: "Ingress",
         metadata: {

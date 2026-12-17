@@ -352,3 +352,13 @@ test("private issuer IP endpoints verify IP SANs instead of DNS SANs", async () 
   const context = proxy.bootstrap.static_resources.clusters[1].transport_socket.typed_config.common_tls_context.validation_context;
   assert.deepEqual(context.match_typed_subject_alt_names, [{ san_type: "IP_ADDRESS", matcher: { exact: "192.0.2.5" } }]);
 });
+
+test("an independently routed OIDC proxy retains every resource except its Ingress", () => {
+  const { ingressClassName, clusterIssuer, ...service } = gateway;
+  const before = Testing.chart(), after = Testing.chart();
+  new KubernetesOidcGateway(before, "api", gateway);
+  const proxy = new KubernetesOidcGateway(after, "api", { ...service, createIngress: false });
+  assert.deepEqual(Testing.synth(after), Testing.synth(before).filter(o => o.kind !== "Ingress"));
+  assert.ok(!proxy.resources.some(o => o.kind === "Ingress"));
+  assert.throws(() => new KubernetesOidcGateway(Testing.chart(), "api", service), /clusterIssuer/);
+});

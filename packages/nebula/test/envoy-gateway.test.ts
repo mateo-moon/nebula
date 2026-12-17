@@ -17,6 +17,7 @@ test("the official chart bootstraps certificates before serving private routes",
   const nodeSelector = { "kubernetes.io/os": "linux" };
   const gateway = new EnvoyGateway(chart, "edge", {
     className: "edge", chartArchive: process.env.ENVOY_GATEWAY_CHART, nodeSelector,
+    values: { deployment: { envoyGateway: { resources: { requests: { cpu: "60m" } } } } },
   });
   const resources = chart.toJson();
   assert.equal(gateway.gatewayClass.name, "edge");
@@ -24,6 +25,10 @@ test("the official chart bootstraps certificates before serving private routes",
   assert.equal(proxy.spec.provider.kubernetes.envoyService.type, "ClusterIP");
   assert.deepEqual(proxy.spec.provider.kubernetes.envoyDeployment.pod.nodeSelector, nodeSelector);
   assert.ok(resources.some(r => r.metadata.name === "httproutes.gateway.networking.k8s.io"));
+  const deployment = resources.find(r => r.kind === "Deployment" && r.metadata.name === "envoy-gateway")!;
+  const controller = deployment.spec.template.spec.containers.find((c: any) => c.name === "envoy-gateway");
+  assert.deepEqual(controller.resources.requests, { cpu: "60m", memory: "256Mi" });
+  assert.deepEqual(deployment.spec.template.spec.nodeSelector, nodeSelector);
   const job = resources.find(r => r.kind === "Job")!;
   assert.equal(job.metadata.annotations["argocd.argoproj.io/hook"], "Sync");
   assert.equal(job.metadata.annotations["argocd.argoproj.io/sync-wave"], "-1");

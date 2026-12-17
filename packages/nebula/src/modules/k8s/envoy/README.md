@@ -4,6 +4,23 @@
 
 `new EnvoyGateway(chart, "edge", { className: "edge" })` renders Envoy Gateway v1.10.0, its CRDs, and a GatewayClass using a ClusterIP data plane. Bind your Gateway to `gateway.gatewayClass.name` on the returned construct. Callers own their routes, certificates, network policies and external traffic publication. The default chart uses the official OCI manifest digest. For offline rendering, pass the official Helm archive as `chartArchive`. The module verifies its SHA-256 before rendering. Use server-side apply for the CRDs.
 
+### Gateway certificates
+
+Install the Gateway API CRDs before starting cert-manager. Set `values.config.enableGatewayAPI`
+to `true` on `CertManager` and pass the native [HTTP-01 solvers](https://cert-manager.io/docs/configuration/acme/http01/)
+in `acmeSolvers`. Both ACME issuers use those solvers. Omitting them preserves the Ingress default.
+
+[Annotate the Gateway](https://cert-manager.io/docs/usage/gateway/) with `cert-manager.io/cluster-issuer`.
+Use a distinct local Secret reference on each HTTPS listener for separate certificates.
+Allow HTTP-01 solver routes from the Gateway namespace on the selected HTTP listener.
+
+Use `EnvoyGateway.values` for controller Helm settings. Configure the data plane Service
+through [EnvoyProxy](https://gateway.envoyproxy.io/v1.10/tasks/operations/customize-envoyproxy/).
+Set `createIngress: false` on OAuth2 Proxy, the Kubernetes OIDC proxy or individual
+monitoring sinks when their routes are managed separately. For a full-site OAuth2
+Proxy, set `upstream` to the application Service and use `hostOnlyCookie` for
+`__Host-` cookies. Provider-specific options can go in `extraArgs`.
+
 ## TCP mutual TLS
 
 `EnvoyTcpProxy` builds a sidecar container and inline bootstrap for a paired

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { ApiObject, Helm, JsonPatch } from "cdk8s";
 import type { Construct } from "constructs";
+import { deepmerge } from "deepmerge-ts";
 import { HelmModule } from "../../../core";
 
 const upstreamChart = "oci://docker.io/envoyproxy/gateway-helm@sha256:dcb82a14c04b426615a71d97222c7edf9f5ff58b800d241e71ac5784ae6dc7b7";
@@ -13,6 +14,8 @@ export interface EnvoyGatewayConfig {
   /** Local copy of the official v1.10.0 Helm archive for offline synthesis. */
   chartArchive?: string;
   nodeSelector?: Record<string, string>;
+  /** Helm values for the Envoy Gateway controller chart. */
+  values?: Record<string, unknown>;
 }
 
 /** Installs the Gateway API controller and a ClusterIP-only data-plane class.
@@ -33,10 +36,10 @@ export class EnvoyGateway extends HelmModule<EnvoyGatewayConfig> {
       releaseName: "envoy-gateway",
       namespace,
       helmFlags: ["--include-crds"],
-      values: {
+      values: deepmerge({
         deployment: { pod: { nodeSelector } },
         certgen: { job: { nodeSelector } },
-      },
+      }, this.config.values ?? {}),
     });
     // The chart's pre-install job needs its namespace and RBAC first. Keep its
     // prerequisites as ordinary resources and run certgen before the controller.

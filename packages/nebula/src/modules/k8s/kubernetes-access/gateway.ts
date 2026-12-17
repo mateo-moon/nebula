@@ -13,12 +13,13 @@ import { KUBERNETES_OIDC_TOKEN_LIFETIME_SECONDS } from "./workload-identity";
 
 export const KUBERNETES_OIDC_ENVOY_IMAGE = "docker.io/envoyproxy/envoy:v1.40.1@sha256:713bb146f1a7c97ebc70e13d259f77ff36f2c5d00f3145677816af5af9bd1530";
 
-/** Uses the existing ingress and public TLS issuer; creates no load balancer,
- * cloud role, certificate credential or identity-provider client secret. */
+/** Expose the API proxy through an Ingress or an independently managed route. */
 export interface KubernetesOidcGatewayConfig extends KubernetesOidcIdentityConfig {
   namespace: string;
-  ingressClassName: string;
-  clusterIssuer: string;
+  /** Defaults to true for existing Ingress-based deployments. */
+  createIngress?: boolean;
+  ingressClassName?: string;
+  clusterIssuer?: string;
   backend: { host: string; port: number; serverName: string; caSecret: { name: string; key: string } };
   /** Labels shared by the Deployment, Service and disruption budget selectors. */
   podLabels?: Record<string, string>;
@@ -46,7 +47,6 @@ export class KubernetesOidcGateway extends BaseConstruct<KubernetesOidcGatewayCo
     const name = `kubernetes-oidc-${c.cluster}`;
     const labels = c.podLabels ?? { "app.kubernetes.io/name": "kubernetes-oidc-access", "nebula.io/target-cluster": c.cluster };
     const metadata = () => ({ name, namespace: c.namespace, labels });
-    const streamSeconds = String(c.maxStreamDurationSeconds ?? KUBERNETES_OIDC_TOKEN_LIFETIME_SECONDS);
     const envoyConfig = stringify(new EnvoyJwtProxy({
       issuers: { workforce: c.workforce, ...(c.workload ? { workload: c.workload } : {}) },
       backend: { ...backend, caFile: `${caDirectory}/ca.crt` },
@@ -98,7 +98,13 @@ export class KubernetesOidcGateway extends BaseConstruct<KubernetesOidcGatewayCo
         metadata: metadata(),
         spec: { type: "ClusterIP", selector: labels, ports: [{ name: "http", port: 8080, targetPort: http }] },
       }),
-      new KubeIngress(this, `${name}-ingress`, {
+    ];
+    if (c.createIngress !== false) {
+      if (!c.ingressClassName || !c.clusterIssuer) {
+        throw new Error("KubernetesOidcGateway Ingress requires ingressClassName and clusterIssuer");
+      }
+      const streamSeconds = String(c.maxStreamDurationSeconds ?? KUBERNETES_OIDC_TOKEN_LIFETIME_SECONDS);
+      this.resources.push(new KubeIngress(this, `${name}-ingress`, {
         metadata: {
           ...metadata(),
           annotations: {
@@ -117,11 +123,11 @@ export class KubernetesOidcGateway extends BaseConstruct<KubernetesOidcGatewayCo
             path: "/", pathType: "Prefix", backend: { service: { name, port: { name: "http" } } },
           }] } }],
         },
-      }),
-      new KubePodDisruptionBudget(this, `${name}-pdb`, {
-        metadata: metadata(),
-        spec: { minAvailable: IntOrString.fromNumber(1), selector: { matchLabels: labels } },
-      }),
-    ];
+      }));
+    }
+    this.resources.push(new KubePodDisruptionBudget(this, `${name}-pdb`, {
+      metadata: metadata(),
+      spec: { minAvailable: IntOrString.fromNumber(1), selector: { matchLabels: labels } },
+    }));
   }
 }
