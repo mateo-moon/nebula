@@ -23,7 +23,12 @@ import baremetal_fixtures as fixtures
 from agent import build_agent
 
 installer = fixtures.installer
-BASE = "https://deb.debian.org/debian/dists/trixie/main/installer-amd64/current/images/netboot/debian-installer/amd64/"
+# Pin the netboot pair used by both the CI runner and the guest during kexec.
+# When updating, check images/SHA256SUMS and the trixie mirror's matching kernel udebs.
+BASE = (
+    "https://snapshot.debian.org/archive/debian/20261108T203330Z/dists/trixie/main/"
+    "installer-amd64/20250803+deb13u7/images/netboot/debian-installer/amd64/"
+)
 PINS = {
     "linux": "2b2358b37674d2505350528875bb17afae2a36522a9e8a9417eaca65a7da0e08",
     "initrd.gz": "57303d157cffce3fa402301667fbc9b2280aa7372082b081e777375ae49da5f2",
