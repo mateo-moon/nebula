@@ -18,8 +18,6 @@
  * Adding a workload cluster = adding a `clusters/<name>/` directory with its
  * own index.ts — no registry edits anywhere else.
  */
-import * as fs from "fs";
-import * as path from "path";
 import chalk from "chalk";
 import type { InitOptions } from "./init";
 
@@ -32,7 +30,7 @@ const CDK8S_CLI_COMMIT = "ef8da23a33eecab4fe7cfcbcee911c374e20ca6f";
 // Multi-arch nebula-cmp image (the ArgoCD ConfigManagementPlugin); → :latest after merge.
 const CMP_IMAGE = "ghcr.io/mateo-moon/nebula-cmp:b690209";
 
-interface AwsCfg {
+export interface AwsCfg {
   region: string;
   clusterName: string;
   instanceType: string;
@@ -47,18 +45,8 @@ interface AwsCfg {
   cmpImage: string;
 }
 
-function writeFile(filePath: string, content: string): void {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(filePath, content);
-  console.log(chalk.green(`  + ${path.relative(process.cwd(), filePath)}`));
-}
-
-export async function initAws(
-  options: InitOptions,
-  outputDir: string,
-): Promise<void> {
-  const c: AwsCfg = {
+export function resolveAwsConfig(options: InitOptions): AwsCfg {
+  return {
     region: options.region || "eu-central-1",
     clusterName: options.clusterName || "mgmt",
     instanceType: options.instanceType || "t4g.large",
@@ -74,53 +62,31 @@ export async function initAws(
     acmeEmail: options.acmeEmail || "bootstrap@nebula.local",
     cmpImage: options.cmpImage || CMP_IMAGE,
   };
+}
 
-  console.log(chalk.blue("\nScaffolding the AWS GitOps tree...\n"));
+export function generateAwsFiles(c: AwsCfg): Record<string, string> {
+  return {
+    "config.ts": genConfig(c),
+    "package.json": genPackageJson(c),
+    "pnpm-workspace.yaml": genPnpmWorkspace(),
+    "tsconfig.json": genTsconfig(),
+    ".gitignore": genGitignore(),
+    ".sops.yaml": genSops(),
+    ".secrets/secrets.yaml": genSecretsTemplate(),
+    "meta/argocd/index.ts": genMetaArgocd(),
+    "meta/argocd-apps/index.ts": genMetaArgocdApps(),
+    "clusters/index.ts": genClustersIndex(),
+    "clusters/mgmt/index.ts": genMgmtIndex(),
+    "clusters/mgmt/crossplane/index.ts": genMgmtCrossplane(),
+    "clusters/mgmt/cert-manager/index.ts": genMgmtCertManager(),
+    "clusters/mgmt/providers/index.ts": genMgmtProviders(),
+    "clusters/mgmt/cluster-api-operator/index.ts": genMgmtClusterApiOperator(),
+    "clusters/mgmt/node-iam/index.ts": genMgmtNodeIam(),
+    "clusters/mgmt/cluster-api/index.ts": genMgmtClusterApi(),
+  };
+}
 
-  // Root
-  writeFile(path.join(outputDir, "config.ts"), genConfig(c));
-  writeFile(path.join(outputDir, "package.json"), genPackageJson(c));
-  writeFile(path.join(outputDir, "pnpm-workspace.yaml"), genPnpmWorkspace());
-  writeFile(path.join(outputDir, "tsconfig.json"), genTsconfig());
-  writeFile(path.join(outputDir, ".gitignore"), genGitignore());
-  writeFile(path.join(outputDir, ".sops.yaml"), genSops());
-  writeFile(path.join(outputDir, ".secrets/secrets.yaml"), genSecretsTemplate());
-
-  // Meta
-  writeFile(path.join(outputDir, "meta/argocd/index.ts"), genMetaArgocd());
-  writeFile(
-    path.join(outputDir, "meta/argocd-apps/index.ts"),
-    genMetaArgocdApps(),
-  );
-
-  // Clusters: the walker + the management cluster's registry + its modules
-  writeFile(path.join(outputDir, "clusters/index.ts"), genClustersIndex());
-  writeFile(path.join(outputDir, "clusters/mgmt/index.ts"), genMgmtIndex());
-  writeFile(
-    path.join(outputDir, "clusters/mgmt/crossplane/index.ts"),
-    genMgmtCrossplane(),
-  );
-  writeFile(
-    path.join(outputDir, "clusters/mgmt/cert-manager/index.ts"),
-    genMgmtCertManager(),
-  );
-  writeFile(
-    path.join(outputDir, "clusters/mgmt/providers/index.ts"),
-    genMgmtProviders(),
-  );
-  writeFile(
-    path.join(outputDir, "clusters/mgmt/cluster-api-operator/index.ts"),
-    genMgmtClusterApiOperator(),
-  );
-  writeFile(
-    path.join(outputDir, "clusters/mgmt/node-iam/index.ts"),
-    genMgmtNodeIam(),
-  );
-  writeFile(
-    path.join(outputDir, "clusters/mgmt/cluster-api/index.ts"),
-    genMgmtClusterApi(),
-  );
-
+export function printAwsSummary(): void {
   console.log(
     chalk.green(`
 AWS GitOps tree scaffolded.

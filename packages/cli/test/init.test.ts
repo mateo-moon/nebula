@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test, { type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
 import { parseAllDocuments } from "yaml";
 import { init } from "../src/commands/init";
 
@@ -14,6 +15,11 @@ function temporary(t: TestContext) {
 }
 
 const cli = path.resolve(__dirname, "..");
+async function readConfig(outputDir: string) {
+  const { config } = await import(pathToFileURL(path.join(outputDir, "config.ts")).href);
+  return config;
+}
+
 function runInit(outputDir: string, ...args: string[]) {
   execFileSync(process.execPath, [
     "--import", "tsx", "src/cli.ts", "init", "-o", outputDir, ...args,
@@ -58,15 +64,30 @@ test("baremetal scaffold puts the example host in a module without provisioning 
   assert.equal(docs[0].metadata.annotations["nebula.io/address"], "192.0.2.10");
 });
 
-test("minimal init is noninteractive, has no cloud default, and renders from index.ts", t => {
+test("minimal init is noninteractive, has no cloud default, and renders from index.ts", async t => {
   const outputDir = path.join(temporary(t), "example");
   runInit(outputDir, "--minimal");
-  const config = fs.readFileSync(path.join(outputDir, "config.ts"), "utf8");
-  assert.doesNotMatch(config, /provider|gcp|aws|hosts/);
+  const config = await readConfig(outputDir);
+  assert.equal(config.provider, undefined);
+  assert.equal(config.hosts, undefined);
   assert.deepEqual(synth(outputDir, "example"), [{
     apiVersion: "v1", kind: "ConfigMap", metadata: { name: "example" }, data: { project: "example" },
   }]);
 });
+
+for (const [provider, region] of [["aws", "eu-central-1"], ["gcp", "europe-west3"]]) {
+  test(`minimal ${provider} preserves cloud metadata without bootstrapping a cluster`, async t => {
+    const outputDir = temporary(t);
+    runInit(outputDir, "--provider", provider, "--minimal", "-p", "demo", "-r", region, "-d", "example.test");
+    const config = await readConfig(outputDir);
+    assert.equal(config.provider, provider);
+    assert.equal(config.region, region);
+    assert.equal(config.domain, "example.test");
+    assert(!fs.existsSync(path.join(outputDir, "bootstrap.ts")));
+    assert(!fs.existsSync(path.join(outputDir, "clusters")));
+    assert.deepEqual(synth(outputDir, "demo").map(obj => obj.kind), ["ConfigMap"]);
+  });
+}
 
 test("invalid starter options and inventory fail before writing anything", async t => {
   const outputDir = temporary(t);
@@ -83,24 +104,42 @@ test("invalid starter options and inventory fail before writing anything", async
   assert.deepEqual(fs.readdirSync(outputDir), []);
 });
 
-test("a conflicting file leaves the directory intact", async t => {
-  const outputDir = temporary(t);
-  const target = path.join(outputDir, "package.json");
-  fs.writeFileSync(target, "{}");
-  await assert.rejects(init({ outputDir, minimal: true }), /package.json already exists/);
-  assert.deepEqual(fs.readdirSync(outputDir), ["package.json"]);
-  assert.equal(fs.readFileSync(target, "utf8"), "{}");
-});
+for (const { file, options } of [
+  { file: "package.json", options: { minimal: true } },
+  { file: "infra/hosts.ts", options: { provider: "baremetal" } },
+]) {
+  test(`an existing ${file} prevents all scaffold writes`, async t => {
+    const outputDir = temporary(t);
+    const target = path.join(outputDir, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, "keep me");
+    const before = fs.readdirSync(outputDir, { recursive: true });
+    await assert.rejects(init({ outputDir, ...options }), /already exists/);
+    assert.deepEqual(fs.readdirSync(outputDir, { recursive: true }), before);
+    assert.equal(fs.readFileSync(target, "utf8"), "keep me");
+  });
+}
 
-test("full AWS and default GCP initialization still generate their normal projects", async t => {
-  const dir = temporary(t);
-  const aws = path.join(dir, "aws");
+test("full AWS initialization includes the Crossplane management cluster", async t => {
+  const aws = path.join(temporary(t), "aws");
   await init({ outputDir: aws, provider: "aws" });
   assert(fs.existsSync(path.join(aws, "clusters/mgmt/crossplane/index.ts")));
-  const gcp = path.join(dir, "gcp");
-  await init({ outputDir: gcp, project: "dev", region: "europe-west3", domain: "example.test",
-    acmeEmail: "admin@example.test", gkeName: "mgmt", gkeZone: "europe-west3-a",
-    gitRepo: "git@example.test:org/infra.git", addons: "none" });
-  assert(fs.existsSync(path.join(gcp, "bootstrap.ts")));
-  assert(fs.existsSync(path.join(gcp, "infra/gke/index.ts")));
 });
+
+for (const addons of ["none", "cnpg"]) {
+  test(`default GCP initialization preserves the cluster and add-on selection (${addons})`, async t => {
+    const outputDir = path.join(temporary(t), "gcp");
+    await init({ outputDir, project: "dev", region: "europe-west3", domain: "example.test",
+      acmeEmail: "admin@example.test", gkeName: "control", gkeZone: "europe-west3-b",
+      gitRepo: "git@example.test:org/infra.git", addons });
+    const config = await readConfig(outputDir);
+    assert.equal(config.project, "dev");
+    assert.equal(config.gke.name, "control");
+    assert.equal(config.gke.zone, "europe-west3-b");
+    assert.equal(config.git.repoUrl, "git@example.test:org/infra.git");
+    assert(fs.existsSync(path.join(outputDir, "bootstrap.ts")));
+    assert(fs.existsSync(path.join(outputDir, "infra/gke/index.ts")));
+    assert.equal(config.optionalModules.cnpg, addons === "cnpg");
+    assert.equal(fs.existsSync(path.join(outputDir, "infra/cnpg/index.ts")), addons === "cnpg");
+  });
+}
