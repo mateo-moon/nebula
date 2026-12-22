@@ -3,6 +3,7 @@
 Supply checksum-pinned Debian netboot artifacts. For UEFI also supply read-only
 firmware code and a variables template; only a private copy of NVRAM is written.
 The initial OS is a legacy fixture. Reinstallation uses the actual host agent.
+With --serialless-bios, only the seed installer sees a virtio serial number.
 """
 
 import argparse
@@ -43,6 +44,8 @@ def run_test(options):
     if bool(options.firmware_code) != bool(options.firmware_vars):
         raise ValueError("UEFI requires both firmware code and a variables template")
     uefi = bool(options.firmware_code)
+    if uefi and options.serialless_bios:
+        raise ValueError("--serialless-bios requires BIOS firmware")
     root = Path(tempfile.mkdtemp(prefix="nebula-kexec-uefi-" if uefi else "nebula-kexec-bios-"))
     print("VM evidence directory:", root, flush=True)
     with socket.socket() as port_socket:
@@ -102,6 +105,7 @@ def run_test(options):
         stdout=subprocess.DEVNULL,
     )
     accelerator = "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg,thread=multi"
+    disk_device = "virtio-blk-pci,drive=disk0"
     base = [
         "qemu-system-x86_64",
         "-machine",
@@ -117,7 +121,7 @@ def run_test(options):
         "-drive",
         f"file={root}/disk.qcow2,format=qcow2,if=none,id=disk0",
         "-device",
-        "virtio-blk-pci,drive=disk0,serial=nebula-test",
+        disk_device,
         "-netdev",
         f"user,id=net0,net=192.0.2.0/24,host=192.0.2.2,dns=192.0.2.3,dhcpstart=192.0.2.15,ipv6=off,hostfwd=tcp:127.0.0.1:{port}-:22",
         "-device",
@@ -135,9 +139,15 @@ def run_test(options):
             "-drive",
             f"if=pflash,unit=1,format=raw,file={root}/vars.fd",
         ]
+    # Give the seed installer its known by-id target. Boot the very same LVM
+    # disk in the same PCI slot without a serial for the BIOS fallback test.
+    seed = base.copy()
+    seed[seed.index(disk_device)] += ",serial=nebula-test"
+    if not options.serialless_bios:
+        base = seed
     (root / "launch.json").write_text(json.dumps({"base": base, "spec": spec, "uefi": uefi}))
     first = subprocess.Popen(
-        base
+        seed
         + [
             "-serial",
             f"file:{root}/first-install.log",
@@ -284,6 +294,17 @@ systemctl reboot
         if bool(discovered["uefi"]) != uefi:
             raise RuntimeError("VM source firmware mode differs from the requested test")
         (root / "source-facts.json").write_text(json.dumps(discovered, indent=2))
+        disk = discovered["disk"]
+        if options.serialless_bios:
+            if (
+                disk.get("serial")
+                or "byId" in disk
+                or not disk.get("byPath", "").startswith("/dev/disk/by-path/")
+                or not disk.get("sourcePart", "").startswith("/dev/disk/by-partuuid/")
+            ):
+                raise RuntimeError("Expected serial-less disk with PCI path and source partition")
+        elif not disk.get("byId"):
+            raise RuntimeError("Expected a by-id disk identity for the serial-backed fixture")
         call("stage", "vm-ssh-reinstall", facts=discovered, workerPublicKey=public_key)
         print("Actual SSH staging and kexec load passed", flush=True)
         call("commit", "vm-ssh-reinstall")
@@ -297,7 +318,7 @@ systemctl reboot
             if not installed.get("bootLoader"):
                 raise RuntimeError("Installed EFI loader identity was not recorded")
         (root / "installed-receipt.json").write_text(json.dumps(installed, indent=2))
-        print("UEFI disk boot after kexec reinstall verified:", result, flush=True)
+        print("Disk boot after kexec reinstall verified:", result, flush=True)
         first_boot = result["bootId"]
         shell("systemctl reboot", check=False)
         deadline = time.monotonic() + 300
@@ -323,5 +344,10 @@ if __name__ == "__main__":
     parser.add_argument("--artifacts", required=True, type=Path)
     parser.add_argument("--firmware-code", type=Path)
     parser.add_argument("--firmware-vars", type=Path)
+    parser.add_argument(
+        "--serialless-bios",
+        action="store_true",
+        help="Omit the virtio disk serial after seeding the BIOS source OS",
+    )
     parser.add_argument("--pause-before-reinstall", action="store_true")
     run_test(parser.parse_args())

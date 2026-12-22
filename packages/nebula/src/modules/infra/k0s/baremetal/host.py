@@ -74,7 +74,7 @@ def probe(spec: WorkerSpec, skip_uefi: bool = False) -> JsonObject:
         "machineId": Path("/etc/machine-id").read_text().strip(),
     }
     if facts["uefi"]:
-        facts["sourceBootEntries"] = boot_order.capture(disk["byId"])
+        facts["sourceBootEntries"] = boot_order.capture(storage.system_disk_link(disk))
     return facts
 
 
@@ -88,7 +88,7 @@ def discover_disk(spec: WorkerSpec) -> JsonObject:
         disks, {d["path"] for d in roots if d["type"] == "disk"}, spec["installation"]["disk"]
     )
     serials = spec["installation"]["disk"].get("eraseSerials")
-    devices = storage.inventory()
+    devices = storage.inventory(require_mounts=bool(serials))
     if serials:
         if roots:
             raise ProvisioningError("explicit disk cleanup requires a RAM/rescue OS")
@@ -117,7 +117,9 @@ def discover_disk(spec: WorkerSpec) -> JsonObject:
                 d["path"] for d in ancestors if d["type"] == "disk"
             )
     validate_volume_groups(disk["path"], groups, spec["installation"]["volumeGroup"])
-    return storage.stable_disk(disk)
+    if spec["installation"]["disk"].get("serial"):
+        return storage.stable_disk(disk)
+    return storage.stable_disk(disk, roots=roots, devices=devices)
 
 
 def discover_network(spec: WorkerSpec) -> JsonObject:
@@ -223,7 +225,7 @@ def stage(payload: JsonObject) -> Receipt:
     }
     if current["uefi"]:
         receipt["sourceBootEntries"] = current["sourceBootEntries"]
-        receipt["systemDisk"] = current["disk"]["byId"]
+        receipt["systemDisk"] = storage.system_disk_link(current["disk"])
     # Fence aliases of the same host, including requests in other namespaces.
     claim = Path("/var/lib/nebula-baremetal/claim.json")
     claim.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
