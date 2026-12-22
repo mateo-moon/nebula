@@ -27,6 +27,173 @@ from baremetal_fixtures import (
 )
 
 
+class DiskWithoutSerial(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        links = self.root / "disk"
+        for kind in ("by-path", "by-partuuid"):
+            (links / kind).mkdir(parents=True)
+        self.path = links / "by-path/pci-0000:00:04.0"
+        self.part = links / "by-partuuid/8cde4eb4-ccce-4a56-a2ab-021bfae02e87"
+        self.device = self.root / "vda"
+        self.partition = self.root / "vda3"
+        self.device.touch()
+        self.partition.touch()
+        self.path.symlink_to(self.device)
+        self.part.symlink_to(self.partition)
+        patch_links = patch.object(storage, "DISK_LINKS", links)
+        patch_links.start()
+        self.addCleanup(patch_links.stop)
+        self.disk = {"type": "disk", "path": str(self.device), "serial": None, "size": 40 * 1024**3}
+        self.roots = [
+            {"type": "lvm", "path": "/dev/dm-0"},
+            {"type": "part", "path": str(self.partition)},
+            self.disk,
+        ]
+
+    def discover(self):
+        return storage.stable_disk(self.disk, roots=self.roots, devices=[self.disk])
+
+    def test_existing_by_id_wins_even_without_serial(self):
+        alias = storage.DISK_LINKS / "by-id/wwn-test"
+        alias.parent.mkdir()
+        alias.symlink_to(self.device)
+        self.assertEqual(self.discover(), {**self.disk, "byId": str(alias)})
+        self.assertEqual(storage.stable_disk(self.disk), self.discover())
+
+    def test_host_discovery_with_legacy_lsblk_and_virtio_aliases(self):
+        (self.path.parent / ("virtio-" + self.path.name)).symlink_to(self.device)
+        with (
+            patch.object(storage, "root_devices", return_value=self.roots),
+            patch.object(host_agent.shutil, "which", return_value="pvs"),
+            patch.object(
+                host_agent,
+                "json_command",
+                side_effect=[
+                    {"blockdevices": [self.disk]},
+                    {"report": [{"pv": []}]},
+                ],
+            ),
+            patch.object(
+                storage,
+                "json_command",
+                return_value={"blockdevices": [self.disk, {"type": "rom", "path": "/dev/sr0"}]},
+            ) as lsblk,
+        ):
+            disk = host_agent.discover_disk(SPEC)
+            self.assertEqual(
+                disk, {**self.disk, "byPath": str(self.path), "sourcePart": str(self.part)}
+            )
+            self.assertNotIn("MOUNTPOINTS", lsblk.call_args.args[0][-1])
+            self.assertEqual(storage.workload_disks([]), [])
+            lsblk.assert_called_once()
+            storage.inventory()
+            self.assertIn("MOUNTPOINTS", lsblk.call_args.args[0][-1])
+
+    def test_reject_ambiguous_root_and_selectors(self):
+        other = {"type": "disk", "path": "/dev/vdb"}
+        for disk, roots, devices in [
+            (self.disk, [], [self.disk]),
+            (self.disk, [self.disk], [self.disk]),
+            (self.disk, self.roots + [other], [self.disk]),
+            (self.disk, self.roots, [self.disk, other]),
+            (self.disk, self.roots + [{"type": "part", "path": "/dev/vda4"}], [self.disk]),
+            ({**self.disk, "serial": "requested"}, self.roots, [self.disk]),
+            ({**self.disk, "rm": True}, self.roots, [self.disk]),
+            ({**self.disk, "ro": True}, self.roots, [self.disk]),
+        ]:
+            with self.subTest(disk=disk, roots=roots), self.assertRaises(ValueError):
+                storage.stable_disk(disk, roots=roots, devices=devices)
+        with self.assertRaises(ValueError):
+            storage.stable_disk(self.disk)
+        for link, wrong, correct in (
+            (self.path, self.partition, self.device),
+            (self.part, self.device, self.partition),
+        ):
+            link.unlink()
+            with self.assertRaises(ValueError):
+                self.discover()
+            link.symlink_to(wrong)
+            with self.assertRaises(ValueError):
+                self.discover()
+            link.unlink()
+            link.symlink_to(correct)
+
+    def test_efi_receipt_uses_the_same_path_and_serial_policies_are_strict(self):
+        facts = {**FACTS, "disk": self.discover()}
+        receipt = {"sourceBootEntries": [], "systemDisk": str(self.path)}
+        installer.render_files(SPEC, facts, "ssh-ed25519 AAAA", receipt)
+        with self.assertRaises(ValueError):
+            installer.render_files(
+                SPEC, facts, "ssh-ed25519 AAAA", {**receipt, "systemDisk": "/dev/vda"}
+            )
+        spec = copy.deepcopy(SPEC)
+        spec["installation"]["disk"]["serial"] = "requested"
+        with self.assertRaises(ValueError):
+            installer.disk_selection_script(spec, facts)
+
+    def test_installer_rechecks_identity_before_either_debconf_write(self):
+        facts = {**FACTS, "uefi": False, "disk": self.discover()}
+        script = installer.render_files(SPEC, facts, "ssh-ed25519 AAAA", {"uid": "test"})[
+            "nebula/disk.sh"
+        ].decode()
+        # Substitute a temporary sysfs and regular files for the block devices.
+        # Keep the actual installer guard and both debconf writes under test.
+        node = self.root / "sys/block/vda"
+        (node / "device").mkdir(parents=True)
+        (node / "vda3").mkdir()
+        (node / "vda3/partition").write_text("3\n")
+        for flag in ("ro", "removable"):
+            (node / flag).write_text("0\n")
+        (node.parent / "sr0/device").mkdir(parents=True)
+        mac = self.root / "sys/class/net/ens3/address"
+        mac.parent.mkdir(parents=True)
+        mac.write_text(facts["network"]["mac"] + "\n")
+        size = self.root / "size"
+        size.write_text(str(self.disk["size"]) + "\n")
+        script = (
+            script.replace("/sys/", "./sys/")
+            .replace("[ -b ", "[ -f ")
+            .replace("debconf-set ", "echo ")
+            .replace(
+                ". /nebula/logging.sh",
+                "nebula_logging() { :; }\nblockdev() { cat size; }",
+            )
+        )
+
+        def run():
+            return subprocess.run(
+                ["sh", "-c", script], cwd=self.root, capture_output=True, text=True
+            )
+
+        success = run()
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertEqual(
+            success.stdout.splitlines(),
+            [f"partman-auto/disk {self.device}", f"grub-installer/bootdev {self.device}"],
+        )
+
+        def refused():
+            result = run()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+
+        for file in (size, node / "ro", node / "removable", mac):
+            saved = file.read_text()
+            file.write_text(str(self.disk["size"] + 512))
+            refused()
+            file.write_text(saved)
+        extra = node.parent / "vdb/device"
+        extra.mkdir(parents=True)
+        refused()
+        extra.rmdir()
+        self.part.unlink()
+        self.part.symlink_to(self.device)
+        refused()
+
+
 class Qualification(unittest.TestCase):
     def setUp(self):
         FakeSSH.installed, FakeSSH.crash_commit, FakeSSH.calls, FakeSSH.original_boot = (

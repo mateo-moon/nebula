@@ -100,6 +100,8 @@ source TypeScript packaging and runs through `tsx`.
 | Command | Purpose |
 | --- | --- |
 | `init --provider gcp` or `init --provider aws` | Scaffold a deployment project with configuration and cdk8s modules. |
+| [`init --provider baremetal`](packages/cli/README.md#existing-hosts-and-minimal-projects) | Render non-secret file bundles for existing machines. Repeat `--host name=ip` to define the inventory. |
+| `init --minimal` | Start a local cdk8s app without cloud bootstrap. Combine with `--provider baremetal` for a single host entry point. |
 | `bootstrap --provider gcp` or `bootstrap --provider aws` | Bootstrap the selected cloud deployment through a kind cluster. |
 | `synth --app <path> --output <dir>` | Render a cdk8s application to manifests. |
 | `apply --file <path-or-glob>` | Apply manifests to the configured Kubernetes cluster in dependency order. |

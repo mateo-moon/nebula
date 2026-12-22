@@ -33,8 +33,11 @@ program
 program
   .command('init')
   .description('Initialize a new Nebula project with centralized config and modules')
-  .option('--provider <provider>', "Target cloud: 'gcp' (default) or 'aws'", 'gcp')
-  .option('-p, --project <project>', 'GCP project ID (gcp)')
+  .option('--provider <provider>', 'Project provider: gcp (default), aws or baremetal')
+  .option('--minimal', 'Generate a small, non-interactive cdk8s app without cloud bootstrap')
+  .option('--host <name=ip>', 'Existing baremetal host, repeat for each IPv4 or IPv6 address',
+    (value: string, hosts: string[] = []) => [...hosts, value])
+  .option('-p, --project <project>', 'Project name (GCP project ID for gcp)')
   .option('-r, --region <region>', 'Region (gcp region / aws region, e.g. eu-central-1)')
   .option('-d, --domain <domain>', 'Domain (e.g. dev.example.com) (gcp)')
   .option('--acme-email <email>', 'ACME email for cert-manager')

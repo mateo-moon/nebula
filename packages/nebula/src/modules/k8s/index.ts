@@ -480,8 +480,13 @@ export type {
 } from "./piraeus";
 export type { PiraeusEbsCredentialsConfig } from "./piraeus/ebs-credentials";
 
-export { WireGuardMesh } from "./wireguard-mesh";
-export type { WireGuardMeshConfig, WireGuardPeer } from "./wireguard-mesh";
+export {
+  WireGuardMesh,
+  renderWireGuardPeerConfigs,
+  type WireGuardMeshConfig,
+  type WireGuardPeer,
+  type WireGuardPeerConfigOptions,
+} from "./wireguard-mesh";
 
 export { ImagePullSecret } from "./image-pull-secret";
 export type { ImagePullSecretConfig } from "./image-pull-secret";

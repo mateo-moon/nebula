@@ -1,4 +1,4 @@
-name: Verify baremetal UEFI installation
+name: Verify baremetal UEFI and BIOS installation
 
 on:
   pull_request:
@@ -23,7 +23,19 @@ concurrency:
 
 jobs:
   uefi-install:
-    name: UEFI SSH, kexec, installation and disk reboots
+    name: ${{ matrix.title }} SSH, kexec, installation and disk reboots
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: uefi
+            title: UEFI
+            flags: >-
+              --firmware-code /usr/share/OVMF/OVMF_CODE_4M.fd
+              --firmware-vars /usr/share/OVMF/OVMF_VARS_4M.fd
+          - mode: bios
+            title: Serial-less BIOS
+            flags: --serialless-bios
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
@@ -54,23 +66,22 @@ jobs:
                   raise ValueError("Installer checksum mismatch: " + name)
               (destination / name).write_bytes(content)
           PY
-      - name: Qualify the complete UEFI reinstall and ordinary reboot
+      - name: Qualify the complete ${{ matrix.title }} reinstall and ordinary reboot
         env:
           TMPDIR: ${{ runner.temp }}
         run: >-
           python3 -B test/baremetal-vm.py
           --artifacts "$RUNNER_TEMP/debian-netboot"
-          --firmware-code /usr/share/OVMF/OVMF_CODE_4M.fd
-          --firmware-vars /usr/share/OVMF/OVMF_VARS_4M.fd
+          ${{ matrix.flags }}
       - name: Retain public verification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: baremetal-uefi-install
+          name: baremetal-${{ matrix.mode }}-install
           if-no-files-found: warn
           path: |
-            ${{ runner.temp }}/nebula-kexec-uefi-*/result.json
-            ${{ runner.temp }}/nebula-kexec-uefi-*/source-facts.json
-            ${{ runner.temp }}/nebula-kexec-uefi-*/installed-receipt.json
-            ${{ runner.temp }}/nebula-kexec-uefi-*/firmware-after-install.txt
-            ${{ runner.temp }}/nebula-kexec-uefi-*/qemu-*.log
+            ${{ runner.temp }}/nebula-kexec-${{ matrix.mode }}-*/result.json
+            ${{ runner.temp }}/nebula-kexec-${{ matrix.mode }}-*/source-facts.json
+            ${{ runner.temp }}/nebula-kexec-${{ matrix.mode }}-*/installed-receipt.json
+            ${{ runner.temp }}/nebula-kexec-${{ matrix.mode }}-*/firmware-after-install.txt
+            ${{ runner.temp }}/nebula-kexec-${{ matrix.mode }}-*/qemu-*.log

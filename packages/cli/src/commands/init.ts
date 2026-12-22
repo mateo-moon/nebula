@@ -1,19 +1,21 @@
-/**
- * init command - Initialize a new Nebula project
- *
- * Scaffolds the full directory structure with centralized config,
- * mandatory and optional infrastructure modules, meta modules,
- * and bootstrap files.
- */
-import * as fs from "fs";
-import * as path from "path";
+/** Initialize a compact cdk8s project or a full cloud deployment. */
+import * as fs from "node:fs";
+import { isIP } from "node:net";
+import * as path from "node:path";
 import chalk from "chalk";
 import { input, checkbox } from "@inquirer/prompts";
-import { initAws } from "./init-aws";
+import {
+  type AwsCfg,
+  generateAwsFiles,
+  printAwsSummary,
+  resolveAwsConfig,
+} from "./init-aws";
 
 export interface InitOptions {
-  /** Management cluster cloud: 'gcp' (default) or 'aws'. */
+  /** Full cloud deployment (gcp or aws) or existing baremetal hosts. */
   provider?: string;
+  minimal?: boolean;
+  host?: string[];
   project?: string;
   region?: string;
   domain?: string;
@@ -36,7 +38,7 @@ export interface InitOptions {
   cmpImage?: string;
 }
 
-interface ResolvedConfig {
+interface GcpConfig {
   project: string;
   region: string;
   domain: string;
@@ -46,6 +48,20 @@ interface ResolvedConfig {
   gitRepo: string;
   optionalModules: Record<string, boolean>;
 }
+
+interface CompactConfig {
+  project: string;
+  provider?: string;
+  region?: string;
+  domain?: string;
+  hosts?: { name: string; address: string }[];
+}
+
+// --minimal keeps explicit cloud metadata without selecting a cloud bootstrap.
+type RootProject =
+  | { layout: "gcp"; config: GcpConfig }
+  | { layout: "compact"; config: CompactConfig; minimal: boolean };
+type Project = RootProject | { layout: "aws"; config: AwsCfg };
 
 const OPTIONAL_ADDONS = [
   { name: "cnpg", value: "cnpg", description: "CloudNativePG operator" },
@@ -74,7 +90,7 @@ const OPTIONAL_ADDONS = [
   },
 ];
 
-async function promptConfig(opts: InitOptions): Promise<ResolvedConfig> {
+async function promptGcpConfig(opts: InitOptions): Promise<GcpConfig> {
   const project =
     opts.project ||
     (await input({ message: "GCP project ID:", required: true }));
@@ -149,18 +165,70 @@ async function promptConfig(opts: InitOptions): Promise<ResolvedConfig> {
   };
 }
 
-function writeFile(filePath: string, content: string): void {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function resolveHosts(values: string[] = []) {
+  const names = new Set<string>();
+  const addresses = new Set<string>();
+  // Documentation-only address, never contacted during init or synthesis.
+  const hosts = values.length ? values : ["edge=192.0.2.10"];
+  return hosts.map((value) => {
+    const [name, address, ...extra] = value.split("=");
+    const version = isIP(address);
+    if (!dnsLabel.test(name) || !version || extra.length || address.includes("%")) {
+      throw new Error("Expected --host name=ip with a lowercase DNS label and an IPv4 or IPv6 literal.");
+    }
+    const normalized = version === 6 ? new URL(`http://[${address}]/`).hostname : address;
+    if (names.has(name) || addresses.has(normalized)) {
+      throw new Error("Duplicate host name or address.");
+    }
+    names.add(name);
+    addresses.add(normalized);
+    return { name, address };
+  });
+}
+
+async function resolveProject(options: InitOptions, outputDir: string): Promise<Project> {
+  if (options.provider !== undefined && !["gcp", "aws", "baremetal"].includes(options.provider)) {
+    throw new Error("Unknown provider. Choose gcp, aws or baremetal.");
   }
-  fs.writeFileSync(filePath, content);
-  console.log(chalk.green(`  + ${path.relative(process.cwd(), filePath)}`));
+  if (options.host?.length && options.provider !== "baremetal") {
+    throw new Error("--host requires --provider baremetal.");
+  }
+  if (options.minimal || options.provider === "baremetal") {
+    if (options.addons) {
+      throw new Error("Add constructs directly to this starter. --addons is for the full GCP scaffold.");
+    }
+    const dirName = path.basename(path.resolve(outputDir)).toLowerCase();
+    const project = options.project ?? (dnsLabel.test(dirName) ? dirName : "nebula");
+    if (!dnsLabel.test(project)) {
+      throw new Error("Use a lowercase DNS label for --project (up to 63 characters).");
+    }
+    return {
+      layout: "compact",
+      minimal: !!options.minimal,
+      config: {
+        project,
+        provider: options.provider,
+        region: options.region,
+        domain: options.domain,
+        hosts: options.provider === "baremetal" ? resolveHosts(options.host) : undefined,
+      },
+    };
+  }
+  if (options.provider === "aws") {
+    return { layout: "aws", config: resolveAwsConfig(options) };
+  }
+  return { layout: "gcp", config: await promptGcpConfig(options) };
 }
 
 // ─── File generators ────────────────────────────────────────────────────────
 
-function generateConfig(cfg: ResolvedConfig): string {
+function generateConfig(project: RootProject): string {
+  if (project.layout === "compact") {
+    return `export const config = ${JSON.stringify(project.config, null, 2)} as const;\n`;
+  }
+  const cfg = project.config;
   const modulesEntries = Object.entries(cfg.optionalModules)
     .map(([k, v]) => `    "${k}": ${v},`)
     .join("\n");
@@ -170,24 +238,24 @@ function generateConfig(cfg: ResolvedConfig): string {
  */
 export const config = {
   // GCP
-  project: "${cfg.project}",
-  region: "${cfg.region}",
+  project: ${JSON.stringify(cfg.project)},
+  region: ${JSON.stringify(cfg.region)},
 
   // Domain
-  domain: "${cfg.domain}",
+  domain: ${JSON.stringify(cfg.domain)},
 
   // ACME
-  acmeEmail: "${cfg.acmeEmail}",
+  acmeEmail: ${JSON.stringify(cfg.acmeEmail)},
 
   // GKE
   gke: {
-    name: "${cfg.gkeName}",
-    zone: "${cfg.gkeZone}",
+    name: ${JSON.stringify(cfg.gkeName)},
+    zone: ${JSON.stringify(cfg.gkeZone)},
   },
 
   // Git
   git: {
-    repoUrl: "${cfg.gitRepo}",
+    repoUrl: ${JSON.stringify(cfg.gitRepo)},
   },
 
   // Optional modules
@@ -198,82 +266,129 @@ ${modulesEntries}
 `;
 }
 
-function generatePackageJson(cfg: ResolvedConfig): string {
-  const name = cfg.project.replace(/[^a-z0-9-]/g, "-");
-  return JSON.stringify(
-    {
-      name: `${name}-infra`,
-      version: "1.0.0",
-      private: true,
-      type: "module",
-      scripts: {
-        synth: "cdk8s synth",
-        import: "cdk8s import",
-        bootstrap: "nebula bootstrap",
-        apply: "nebula apply",
-        destroy: "nebula destroy",
-      },
-      engines: { node: ">=20" },
-      dependencies: {
-        "cdk8s": "2.70.46",
-        "cdk8s-plus-33": "2.4.23",
-        constructs: "10.4.5",
-        "nebula-cdk8s": "github:mateo-moon/nebula#path:/packages/nebula",
-      },
-      devDependencies: {
-        "@nebula/cli": "github:mateo-moon/nebula#path:/packages/cli",
-        "@types/node": "^22.19.8",
-        "cdk8s-cli": "github:mateo-moon/cdk8s-cli#combined-fixes",
-        tsx: "^4.21.0",
-        typescript: "^5.9.3",
-      },
-    },
-    null,
-    2,
-  );
-}
-
-function generateTsconfig(): string {
-  return JSON.stringify(
-    {
-      compilerOptions: {
-        target: "ES2022",
-        module: "ESNext",
-        moduleResolution: "Bundler",
-        strict: true,
-        esModuleInterop: true,
-        skipLibCheck: true,
-        forceConsistentCasingInFileNames: true,
-        outDir: "./dist",
-        rootDir: ".",
-        noEmit: true,
-        paths: {
-          "nebula-cdk8s/imports/*": ["./node_modules/nebula-cdk8s/imports/*"],
-          "#imports/*": ["./node_modules/nebula-cdk8s/imports/*"],
+// Compact projects have no dependency on a cloud CLI or bootstrap tooling.
+function generatePackageJson(project: RootProject): string {
+  const name = project.config.project;
+  const compact = project.layout === "compact";
+  const engines = { node: ">=20" };
+  const runtime = compact
+    ? {
+        engines,
+        scripts: { check: "tsc --noEmit", synth: "node --import tsx index.ts" },
+      }
+    : {
+        scripts: {
+          synth: "cdk8s synth",
+          import: "cdk8s import",
+          bootstrap: "nebula bootstrap",
+          apply: "nebula apply",
+          destroy: "nebula destroy",
         },
-      },
-      include: [
-        "*.ts",
-        "**/index.ts",
-        "**/dev.ts",
-        "**/stage.ts",
-        "**/prod.ts",
-      ],
-      exclude: ["node_modules", "dist"],
+        engines,
+      };
+  const pkg = {
+    name: compact ? name : `${name.replace(/[^a-z0-9-]/g, "-")}-infra`,
+    version: "1.0.0",
+    private: true,
+    type: "module",
+    ...runtime,
+    dependencies: {
+      cdk8s: compact ? "^2.69.0" : "2.70.46",
+      "cdk8s-plus-33": compact ? undefined : "2.4.23",
+      constructs: compact ? "^10.4.2" : "10.4.5",
+      "nebula-cdk8s": compact
+        ? "github:mateo-moon/nebula#main&path:/packages/nebula"
+        : "github:mateo-moon/nebula#path:/packages/nebula",
     },
-    null,
-    2,
-  );
+    devDependencies: {
+      "@nebula/cli": compact ? undefined : "github:mateo-moon/nebula#path:/packages/cli",
+      "@types/node": compact ? "^22.13.9" : "^22.19.8",
+      "cdk8s-cli": compact ? undefined : "github:mateo-moon/cdk8s-cli#combined-fixes",
+      tsx: "^4.21.0",
+      typescript: "^5.9.3",
+    },
+  };
+  return JSON.stringify(pkg, null, 2) + (compact ? "\n" : "");
 }
 
-function generateGitignore(): string {
-  return `node_modules/
-dist/
-imports/
+function generateTsconfig(compact: boolean): string {
+  const imports = ["./node_modules/nebula-cdk8s/imports/*"];
+  const tsconfig = {
+    compilerOptions: {
+      target: "ES2022",
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      strict: true,
+      esModuleInterop: true,
+      skipLibCheck: true,
+      forceConsistentCasingInFileNames: compact ? undefined : true,
+      outDir: compact ? undefined : "./dist",
+      rootDir: compact ? undefined : ".",
+      noEmit: true,
+      paths: {
+        "nebula-cdk8s/imports/*": compact ? undefined : imports,
+        "#imports/*": imports,
+      },
+    },
+    include: compact
+      ? ["**/*.ts"]
+      : ["*.ts", "**/index.ts", "**/dev.ts", "**/stage.ts", "**/prod.ts"],
+    exclude: ["node_modules", "dist"],
+  };
+  return JSON.stringify(tsconfig, null, 2) + (compact ? "\n" : "");
+}
+
+function generateGitignore(compact: boolean): string {
+  const extra = compact ? [".secrets/", "*.key", "*.pem", ".env*"] : ["imports/"];
+  return ["node_modules/", "dist/", ...extra].join("\n") + "\n";
+}
+
+const hostLoop = `// Use non-secret configuration only. A deployment adapter delivers these files.
+for (const host of config.hosts) {
+  new BaremetalHost(chart, host.name, {
+    ...host,
+    files: { "example.conf": "example=true\\n" },
+  });
+}`;
+
+function generateEntry(baremetal: boolean, minimal: boolean): string {
+  const imports = baremetal
+    ? 'import { App, Chart } from "cdk8s";\n' + (minimal
+      ? 'import { BaremetalHost } from "nebula-cdk8s";'
+      : 'import { addHosts } from "./infra/hosts";')
+    : 'import { ApiObject, App, Chart } from "cdk8s";';
+  const resources = baremetal
+    ? minimal ? hostLoop : "addHosts(chart);"
+    : `// Replace this example with the constructs for your project.
+new ApiObject(chart, "example", {
+  apiVersion: "v1",
+  kind: "ConfigMap",
+  metadata: { name: config.project },
+  data: { project: config.project },
+});`;
+
+  return `${imports}
+import { config } from "./config";
+
+const app = new App();
+const chart = new Chart(app, config.project);
+
+${resources}
+
+app.synth();
 `;
 }
 
-function generateBootstrap(cfg: ResolvedConfig): string {
+const hostsModule = `import type { Chart } from "cdk8s";
+import { BaremetalHost } from "nebula-cdk8s";
+import { config } from "../config";
+
+export function addHosts(chart: Chart): void {
+${hostLoop.split("\n").map(line => "  " + line).join("\n")}
+}
+`;
+
+function generateBootstrap(): string {
   return `/**
  * Bootstrap - Local Kind cluster manifests
  *
@@ -409,7 +524,7 @@ app.synth();
 `;
 }
 
-function generateMetaArgocdApps(cfg: ResolvedConfig): string {
+function generateMetaArgocdApps(): string {
   return `/**
  * ArgoCD Applications - top-level app-of-apps
  *
@@ -591,7 +706,7 @@ app.synth();
 
 // ─── Infra modules ──────────────────────────────────────────────────────────
 
-function generateInfraIndex(cfg: ResolvedConfig): string {
+function generateInfraIndex(cfg: GcpConfig): string {
   const optionalLines = Object.entries(cfg.optionalModules)
     .filter(([, enabled]) => enabled)
     .map(([name]) => `  "${name}",`)
@@ -777,7 +892,7 @@ app.synth();
 `;
 }
 
-function generateInfraGke(cfg: ResolvedConfig): string {
+function generateInfraGke(): string {
   return `/**
  * GCP Infrastructure - Network, GKE, IAM
  */
@@ -1019,7 +1134,7 @@ app.synth();
 
 // ─── Optional module generators ─────────────────────────────────────────────
 
-function generateOptionalModule(name: string, cfg: ResolvedConfig): string | null {
+function generateOptionalModule(name: string): string | null {
   switch (name) {
     case "cnpg":
       return `/**
@@ -1192,117 +1307,95 @@ app.synth();
 `;
 }
 
-// ─── Main init function ─────────────────────────────────────────────────────
+// ─── Assemble, write and report ─────────────────────────────────────────────
 
-export async function init(options: InitOptions): Promise<void> {
-  const outputDir = options.outputDir ?? process.cwd();
-
-  console.log(chalk.blue("\nNebula Init - Project Scaffolding\n"));
-
-  // Check if already initialized
-  if (fs.existsSync(path.join(outputDir, "config.ts"))) {
-    throw new Error(
-      "config.ts already exists in this directory. Remove it to re-initialize.",
-    );
-  }
-
-  // AWS variant scaffolds a self-contained GitOps subtree (the single source of
-  // truth the thin bootstrap and ArgoCD both consume).
-  if (options.provider === "aws") {
-    await initAws(options, outputDir);
-    return;
-  }
-
-  // Gather config via prompts or flags
-  const cfg = await promptConfig(options);
-
-  console.log(chalk.blue("\nScaffolding project...\n"));
-
-  // Root files
-  writeFile(path.join(outputDir, "config.ts"), generateConfig(cfg));
-  writeFile(path.join(outputDir, "bootstrap.ts"), generateBootstrap(cfg));
-  writeFile(path.join(outputDir, "package.json"), generatePackageJson(cfg));
-  writeFile(path.join(outputDir, "tsconfig.json"), generateTsconfig());
-  writeFile(path.join(outputDir, ".gitignore"), generateGitignore());
-
-  // Meta modules
-  writeFile(
-    path.join(outputDir, "meta/argocd/index.ts"),
-    generateMetaArgocd(),
-  );
-  writeFile(
-    path.join(outputDir, "meta/argocd-apps/index.ts"),
-    generateMetaArgocdApps(cfg),
-  );
-
-  // Infra index (ArgoCD Applications)
-  writeFile(
-    path.join(outputDir, "infra/index.ts"),
-    generateInfraIndex(cfg),
-  );
-
-  // Mandatory infra modules
-  writeFile(
-    path.join(outputDir, "infra/providers/index.ts"),
-    generateInfraProviders(),
-  );
-  writeFile(
-    path.join(outputDir, "infra/crossplane/index.ts"),
-    generateInfraCrossplane(),
-  );
-  writeFile(
-    path.join(outputDir, "infra/gke/index.ts"),
-    generateInfraGke(cfg),
-  );
-  writeFile(
-    path.join(outputDir, "infra/cert-manager/index.ts"),
-    generateInfraCertManager(),
-  );
-  writeFile(
-    path.join(outputDir, "infra/cluster-api/index.ts"),
-    generateInfraClusterApi(),
-  );
-  writeFile(
-    path.join(outputDir, "infra/dns/index.ts"),
-    generateInfraDns(),
-  );
-  writeFile(
-    path.join(outputDir, "infra/external-dns/index.ts"),
-    generateInfraExternalDns(),
-  );
-  writeFile(
-    path.join(outputDir, "infra/descheduler/index.ts"),
-    generateInfraDescheduler(),
-  );
-  writeFile(
-    path.join(outputDir, "infra/monitoring/index.ts"),
-    generateInfraMonitoring(),
-  );
-  writeFile(
-    path.join(outputDir, "infra/karmada/index.ts"),
-    generateInfraKarmada(),
-  );
-
-  // Optional modules
+function generateGcpModules(cfg: GcpConfig): Record<string, string> {
+  const files: Record<string, string> = {
+    "meta/argocd/index.ts": generateMetaArgocd(),
+    "meta/argocd-apps/index.ts": generateMetaArgocdApps(),
+    "infra/index.ts": generateInfraIndex(cfg),
+    "infra/providers/index.ts": generateInfraProviders(),
+    "infra/crossplane/index.ts": generateInfraCrossplane(),
+    "infra/gke/index.ts": generateInfraGke(),
+    "infra/cert-manager/index.ts": generateInfraCertManager(),
+    "infra/cluster-api/index.ts": generateInfraClusterApi(),
+    "infra/dns/index.ts": generateInfraDns(),
+    "infra/external-dns/index.ts": generateInfraExternalDns(),
+    "infra/descheduler/index.ts": generateInfraDescheduler(),
+    "infra/monitoring/index.ts": generateInfraMonitoring(),
+    "infra/karmada/index.ts": generateInfraKarmada(),
+  };
   for (const [name, enabled] of Object.entries(cfg.optionalModules)) {
     if (!enabled) continue;
-    const content = generateOptionalModule(name, cfg);
-    if (content) {
-      writeFile(path.join(outputDir, `infra/${name}/index.ts`), content);
+    const content = generateOptionalModule(name);
+    if (content) files[`infra/${name}/index.ts`] = content;
+  }
+  files["clusters/index.ts"] = generateClustersIndex();
+  files["applications/index.ts"] = generateApplicationsIndex();
+  return files;
+}
+
+function generateFiles(project: Project): Record<string, string> {
+  // AWS has a distinct recursive GitOps tree, including its own package pins.
+  if (project.layout === "aws") return generateAwsFiles(project.config);
+
+  const compact = project.layout === "compact";
+  const files: Record<string, string> = { "config.ts": generateConfig(project) };
+  if (compact) {
+    files["index.ts"] = generateEntry(!!project.config.hosts, project.minimal);
+  } else {
+    files["bootstrap.ts"] = generateBootstrap();
+  }
+  files["package.json"] = generatePackageJson(project);
+  if (compact) files["pnpm-workspace.yaml"] = "allowBuilds:\n  esbuild: true\n";
+  files["tsconfig.json"] = generateTsconfig(compact);
+  files[".gitignore"] = generateGitignore(compact);
+
+  if (!compact) {
+    Object.assign(files, generateGcpModules(project.config));
+  } else if (project.config.hosts && !project.minimal) {
+    files["infra/hosts.ts"] = hostsModule;
+  }
+  return files;
+}
+
+function writeProject(outputDir: string, layout: Project["layout"], files: Record<string, string>): void {
+  const compact = layout === "compact";
+  if (compact) {
+    // Preflight every target before writing, including dangling symlinks.
+    for (const name of Object.keys(files)) {
+      const target = path.join(outputDir, name);
+      const dir = path.dirname(target);
+      const parent = fs.lstatSync(dir, { throwIfNoEntry: false });
+      if (parent && !parent.isDirectory()) throw new Error(`Expected a directory at ${dir}`);
+      if (fs.lstatSync(target, { throwIfNoEntry: false })) {
+        throw new Error(`${name} already exists.`);
+      }
     }
+  } else {
+    const title = layout === "aws" ? "Scaffolding the AWS GitOps tree..." : "Scaffolding project...";
+    console.log(chalk.blue(`\n${title}\n`));
   }
 
-  // Placeholder directories
-  writeFile(
-    path.join(outputDir, "clusters/index.ts"),
-    generateClustersIndex(),
-  );
-  writeFile(
-    path.join(outputDir, "applications/index.ts"),
-    generateApplicationsIndex(),
-  );
+  for (const [name, content] of Object.entries(files)) {
+    const target = path.join(outputDir, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content, { flag: compact ? "wx" : "w" });
+    if (!compact) console.log(chalk.green(`  + ${path.relative(process.cwd(), target)}`));
+  }
+}
 
-  // Summary
+function printSummary(project: Project, outputDir: string): void {
+  if (project.layout === "aws") return printAwsSummary();
+  if (project.layout === "compact") {
+    console.log(`Initialized ${project.config.project} in ${path.resolve(outputDir)}`);
+    console.log("Review config.ts, then run pnpm install, pnpm check and pnpm synth from the project directory.");
+    if (project.config.hosts) {
+      console.log("Synthesis writes host ConfigMaps under dist/. Use your own host adapter to deliver the files.");
+    }
+    return;
+  }
+  const cfg = project.config;
   const enabledAddons = Object.entries(cfg.optionalModules)
     .filter(([, v]) => v)
     .map(([k]) => k);
@@ -1328,4 +1421,20 @@ Nebula project initialized!
   3. Edit ${chalk.cyan(".secrets/secrets.yaml")} with your secrets
   4. ${chalk.cyan("nebula bootstrap --project " + cfg.project)}
 `);
+}
+
+export async function init(options: InitOptions): Promise<void> {
+  const outputDir = options.outputDir ?? process.cwd();
+  console.log(chalk.blue("\nNebula Init - Project Scaffolding\n"));
+
+  if (fs.existsSync(path.join(outputDir, "config.ts"))) {
+    throw new Error(
+      "config.ts already exists in this directory. Remove it to re-initialize.",
+    );
+  }
+
+  const project = await resolveProject(options, outputDir);
+  const files = generateFiles(project);
+  writeProject(outputDir, project.layout, files);
+  printSummary(project, outputDir);
 }

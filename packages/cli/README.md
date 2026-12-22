@@ -1,3 +1,46 @@
+# Existing hosts and minimal projects
+
+For machines that already run an operating system, start with a bare-metal
+project. The following example renders one public file bundle per machine.
+Use `pnpm exec tsx src/cli.ts` from `packages/cli` in place of `nebula` when
+working from a checkout.
+
+```sh
+nebula init --provider baremetal --minimal -p sites -o sites \
+  --host west=192.0.2.10 --host east=2001:db8::8
+cd sites
+pnpm install
+pnpm check
+pnpm synth
+```
+
+Edit `config.ts` to set the inventory. Each `--host` accepts a unique lowercase
+DNS label and a unique literal IPv4 or IPv6 address. Without `--host`, the
+starter uses the documentation address `edge=192.0.2.10`. The project name
+defaults to the output directory name if it is a valid DNS label, or `nebula`.
+Commit the generated lockfile after installation to pin the Nebula revision.
+
+The starter declares a `BaremetalHost` per entry. With `--minimal`, the host
+loop lives in `index.ts`. Omit `--minimal` for a dedicated `infra/hosts.ts`
+module imported by the root entry. Replace the sample `example.conf` with
+non-secret text templates. Keep private keys and passwords outside these files.
+
+Synthesis writes `dist/sites.k8s.yaml` locally. Each ConfigMap carries the
+host name, the `nebula.io/address` annotation and a file map under `data`.
+An adapter in your deployment project can deliver those files, for example
+over SSH with pinned host keys. Applying a ConfigMap to Kubernetes only
+stores it in the cluster. Initialization and synthesis never connect to the
+machines, provision an OS or require a Kubernetes cluster. The separate
+[Crossplane bare-metal worker workflow](../nebula/src/modules/infra/k0s/baremetal/README.md)
+can install operating systems and enroll k0s workers.
+
+Use `nebula init --minimal -o demo` for a small provider-neutral starter.
+It renders a single example ConfigMap. An explicit `--provider gcp` or
+`--provider aws` with `--minimal` records provider metadata while omitting
+cloud bootstrap, GitOps and add-ons. Both starter paths run without prompts
+and check for conflicting output files before writing. Full cloud projects
+keep their existing defaults when `--minimal` is absent.
+
 # Sign-in kubeconfig for an OIDC cluster
 
 `nebula oidc-kubeconfig` writes an operator's sign-in kubeconfig from local

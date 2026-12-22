@@ -7,7 +7,7 @@
  *
  * @example
  * ```typescript
- * import { WireGuardMesh } from 'nebula/modules/k8s/wireguard-mesh';
+ * import { WireGuardMesh } from 'nebula-cdk8s';
  *
  * new WireGuardMesh(chart, 'wireguard', {
  *   peers: [
@@ -16,15 +16,15 @@
  *       nodeSelector: { 'kubernetes.io/hostname': 'node-a' },
  *       publicKey: 'aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC=',
  *       endpoint: '203.0.113.1:51820',
- *       address: '10.99.0.1/24',
- *       allowedIPs: ['10.99.0.1/32', '10.244.0.0/24'],
+ *       address: '198.51.100.1/24',
+ *       allowedIPs: ['198.51.100.1/32', '192.0.2.0/25'],
  *     },
  *     {
  *       name: 'site-b',
  *       nodeSelector: { 'kubernetes.io/hostname': 'node-b' },
  *       publicKey: 'xY5zA7bC9dE1fG3hI5jK7lM9nO1pQ3rS5tU7vW9xY=',
- *       address: '10.99.0.2/24',
- *       allowedIPs: ['10.99.0.2/32', '10.244.2.0/24'],
+ *       address: '198.51.100.2/24',
+ *       allowedIPs: ['198.51.100.2/32', '192.0.2.128/25'],
  *     },
  *   ],
  *   privateKeys: {
@@ -49,7 +49,7 @@ export interface WireGuardPeer {
   publicKey: string;
   /** Static endpoint (host:port) — omit for peers with ephemeral IPs */
   endpoint?: string;
-  /** WireGuard tunnel IP with CIDR (e.g., "10.99.0.1/24") */
+  /** WireGuard tunnel IP with CIDR (e.g., "198.51.100.1/24") */
   address: string;
   /** CIDRs to route through this peer (tunnel IP + pod CIDR) */
   allowedIPs: string[];
@@ -72,15 +72,65 @@ export interface WireGuardMeshConfig {
   mtu?: number;
 }
 
+/** Mesh topology for the peer templates, independent of Kubernetes placement. */
+export interface WireGuardPeerConfigOptions
+  extends Pick<WireGuardMeshConfig, "listenPort" | "mtu" | "keepalive"> {
+  peers: readonly Omit<WireGuardPeer, "nodeSelector">[];
+}
+
+/**
+ * Render one wg-quick template per peer, keyed by `<name>.conf`. The caller
+ * supplies public topology only and substitutes `__PRIVATE_KEY__` on each host.
+ * No cluster resources are created and no secrets are read or resolved.
+ */
+export function renderWireGuardPeerConfigs(
+  options: WireGuardPeerConfigOptions,
+): Record<string, string> {
+  const { peers } = options;
+  const listenPort = options.listenPort ?? 51820;
+  const keepalive = options.keepalive ?? 25;
+  const mtu = options.mtu ?? 1420;
+  const configData: Record<string, string> = {};
+  for (const self of peers) {
+    const otherPeers = peers.filter((p) => p.name !== self.name);
+    const peerSections = otherPeers
+      .map((p) => {
+        const lines = [
+          "[Peer]",
+          `PublicKey = ${p.publicKey}`,
+          `AllowedIPs = ${p.allowedIPs.join(", ")}`,
+        ];
+        if (p.endpoint) {
+          lines.push(`Endpoint = ${p.endpoint}`);
+        }
+        // Peers without a static endpoint need keepalive to maintain NAT mappings
+        // and to allow the other side to discover their ephemeral IP
+        if (!self.endpoint) {
+          lines.push(`PersistentKeepalive = ${keepalive}`);
+        }
+        return lines.join("\n");
+      })
+      .join("\n\n");
+
+    configData[`${self.name}.conf`] = [
+      "[Interface]",
+      `Address = ${self.address}`,
+      `ListenPort = ${listenPort}`,
+      `MTU = ${mtu}`,
+      `PrivateKey = __PRIVATE_KEY__`,
+      "",
+      peerSections,
+    ].join("\n");
+  }
+  return configData;
+}
+
 export class WireGuardMesh extends BaseConstruct<WireGuardMeshConfig> {
   constructor(scope: Construct, id: string, config: WireGuardMeshConfig) {
     super(scope, id, config);
 
     const namespaceName = this.config.namespace ?? "wireguard-system";
-    const listenPort = this.config.listenPort ?? 51820;
     const ifName = this.config.interfaceName ?? "wg0";
-    const keepalive = this.config.keepalive ?? 25;
-    const mtu = this.config.mtu ?? 1420;
     const peers = this.config.peers;
 
     // --- Namespace ---
@@ -99,45 +149,10 @@ export class WireGuardMesh extends BaseConstruct<WireGuardMeshConfig> {
 
     // --- ConfigMap (per-peer WireGuard configs) ---
 
-    // Generate a wg-quick config for each peer. Each peer's config contains
-    // its own [Interface] section and [Peer] sections for all OTHER peers.
-    const configData: Record<string, string> = {};
-    for (const self of peers) {
-      const otherPeers = peers.filter((p) => p.name !== self.name);
-      const peerSections = otherPeers
-        .map((p) => {
-          const lines = [
-            "[Peer]",
-            `PublicKey = ${p.publicKey}`,
-            `AllowedIPs = ${p.allowedIPs.join(", ")}`,
-          ];
-          if (p.endpoint) {
-            lines.push(`Endpoint = ${p.endpoint}`);
-          }
-          // Peers without a static endpoint need keepalive to maintain NAT mappings
-          // and to allow the other side to discover their ephemeral IP
-          if (!self.endpoint) {
-            lines.push(`PersistentKeepalive = ${keepalive}`);
-          }
-          return lines.join("\n");
-        })
-        .join("\n\n");
-
-      configData[`${self.name}.conf`] = [
-        "[Interface]",
-        `Address = ${self.address}`,
-        `ListenPort = ${listenPort}`,
-        `MTU = ${mtu}`,
-        `PrivateKey = __PRIVATE_KEY__`,
-        "",
-        peerSections,
-      ].join("\n");
-    }
-
     const configMapName = "wireguard-config";
     new kplus.ConfigMap(this, "config", {
       metadata: { name: configMapName, namespace: namespaceName },
-      data: configData,
+      data: renderWireGuardPeerConfigs(this.config),
     });
 
     // --- DaemonSet ---

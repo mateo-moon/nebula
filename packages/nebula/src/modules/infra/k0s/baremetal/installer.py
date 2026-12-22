@@ -7,6 +7,7 @@ import secrets
 import shlex
 
 import boot_order
+import storage
 from models import DiskPolicy, Installation, JsonObject, Receipt, WorkerSpec
 from runtime import ProvisioningError, canonical
 from runtime import fingerprint as fingerprint
@@ -142,6 +143,45 @@ def kernel_setup_script(installation: Installation) -> str:
     )
 
 
+def disk_selection_script(spec: WorkerSpec, facts: JsonObject) -> str:
+    disk = facts["disk"]
+    policy = spec["installation"]["disk"]
+    link = storage.system_disk_link(disk)
+    guard = ""
+    if "byPath" in disk:
+        if policy.get("serial") or policy.get("eraseSerials") or policy.get("workloadSerials"):
+            raise ProvisioningError("a by-path root cannot replace a serial selection")
+        # A slot alone cannot identify its occupant. Before partman or GRUB
+        # receives a target, bind the original partition to the same whole
+        # disk via sysfs. This also works for NVMe and renumbered devices.
+        guard = f"""
+node=/sys/block/${{disk##*/}}
+[ -d "$node/device" ]
+[ "$(cat "$node/ro")" = 0 ]
+[ "$(cat "$node/removable")" = 0 ]
+[ "$(blockdev --getsize64 "$disk")" = {int(disk["size"])} ]
+part=$(readlink -f {shlex.quote(disk["sourcePart"])})
+[ -b "$part" ]
+[ -f "$node/${{part##*/}}/partition" ]
+grep -Fqx {shlex.quote(facts["network"]["mac"])} /sys/class/net/*/address
+for other in /sys/block/*; do
+  # Ignore virtual devices and the installer CD-ROM.
+  [ -d "$other/device" ] || continue
+  case "$other" in /sys/block/sr[0-9]*) continue ;; esac
+  [ "$other" = "$node" ] || exit 1
+done
+"""
+    return f"""set -eu
+. /nebula/logging.sh
+nebula_logging disk-selection
+disk=$(readlink -f {shlex.quote(link)})
+[ -b "$disk" ]
+[ "$(blockdev --getsize64 "$disk")" -ge {policy["minSizeGiB"] * 1024**3} ]
+{guard}debconf-set partman-auto/disk "$disk"
+debconf-set grub-installer/bootdev "$disk"
+"""
+
+
 def render_files(
     spec: WorkerSpec, facts: JsonObject, worker_public_key: str, receipt: Receipt
 ) -> dict[str, bytes]:
@@ -259,15 +299,6 @@ export DEBIAN_FRONTEND=noninteractive
 db_set netcfg/choose_interface "$iface"
 db_fset netcfg/choose_interface seen true
 """
-    disk = f"""set -eu
-. /nebula/logging.sh
-nebula_logging disk-selection
-disk=$(readlink -f {shlex.quote(facts["disk"]["byId"])})
-[ -b "$disk" ]
-[ "$(blockdev --getsize64 "$disk")" -ge {installation["disk"]["minSizeGiB"] * 1024**3} ]
-debconf-set partman-auto/disk "$disk"
-debconf-set grub-installer/bootdev "$disk"
-"""
     late = (
         "set -eu\n. /nebula/logging.sh\nnebula_logging target-configuration\n"
         + kernel_setup_script(installation)
@@ -299,7 +330,7 @@ chmod 0600 /target/var/lib/nebula-baremetal/installed.json
         "preseed.cfg": preseed.encode(),
         "nebula/logging.sh": INSTALLER_LOGGING.encode(),
         "nebula/early.sh": early.encode(),
-        "nebula/disk.sh": disk.encode(),
+        "nebula/disk.sh": disk_selection_script(spec, facts).encode(),
         "nebula/late.sh": late.encode(),
         "nebula/authorized_keys": (worker_public_key.strip() + "\n").encode(),
         "nebula/sshd.conf": (
@@ -314,7 +345,7 @@ chmod 0600 /target/var/lib/nebula-baremetal/installed.json
         if (
             "sourceBootEntries" not in facts
             or receipt.get("sourceBootEntries") != facts["sourceBootEntries"]
-            or receipt.get("systemDisk") != facts["disk"]["byId"]
+            or receipt.get("systemDisk") != storage.system_disk_link(facts["disk"])
         ):
             raise ProvisioningError("source EFI loader entries were not captured in the receipt")
         files["nebula/boot_order.py"] = inspect.getsource(boot_order).encode()

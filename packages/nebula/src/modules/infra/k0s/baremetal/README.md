@@ -259,6 +259,20 @@ selection requires one physical root disk; a profile can select an exact serial.
 It refuses existing Kubernetes installations, ambiguous disks, shared LVM groups
 and a requested VG name already used on another disk.
 
+Automatic selection prefers a whole-disk `/dev/disk/by-id` link. A VM without
+a serial or such a link can use the same `disk: { minSizeGiB: 32 }` profile
+when the host has exactly one fixed writable disk and the root filesystem
+resides on one partition of that disk, directly or through LVM. Discovery
+records the disk's `/dev/disk/by-path` link, the source partition's
+`/dev/disk/by-partuuid` link and the exact size. A PCI slot alone is insufficient.
+
+Before passing a device to partman and GRUB, the installer checks that the
+partition still belongs to the selected disk, the capacity and uplink MAC
+match, and no second physical disk is present. A missing link stops the
+installation. The partition ID is used only before repartitioning. UEFI
+verification uses the persistent whole-disk link after reboot. These rules
+do not apply to explicit serials, rescue cleanup or workload disks.
+
 Staging verifies artifact checksums and appends a private initramfs containing
 an unattended seed, network configuration, worker public key, existing host
 keys and request receipt. The agent loads the installer with kexec before
@@ -550,9 +564,11 @@ staging, kexec, reinstall and verification using pinned netboot artifacts. Suppl
 The UEFI case boots a differently named source loader before reinstall, retains
 the same private NVRAM across the transition, checks retirement of the source
 loader entry and verifies Debian through two ordinary firmware disk boots. Evidence
-remains in the printed private temporary directory. The dedicated UEFI workflow
-runs this tier on relevant changes. BIOS mode remains available without those
-firmware arguments. The VM uses IPv4; physical-server firmware and deployment
+remains in the printed private temporary directory. CI also runs
+`--serialless-bios`, which removes the virtual disk serial after creating
+the source OS, then exercises the complete SSH reinstall and boot checks.
+Omitting both firmware arguments and this flag tests BIOS with a serial.
+The VM uses IPv4. Physical-server firmware and deployment
 networking still need qualification on their deployment profile. No live fleet
 is changed by these tests.
 

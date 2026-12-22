@@ -13,6 +13,8 @@ from pathlib import Path
 from models import JsonObject
 from runtime import ProvisioningError, command, json_command
 
+DISK_LINKS = Path("/dev/disk")
+
 
 def descendants(items: list[JsonObject]) -> Iterator[JsonObject]:
     for item in items:
@@ -20,12 +22,13 @@ def descendants(items: list[JsonObject]) -> Iterator[JsonObject]:
         yield from descendants(item.get("children", []))
 
 
-def inventory() -> list[JsonObject]:
-    devices = list(
-        json_command(
-            ["lsblk", "-b", "-p", "-J", "-o", "NAME,PATH,TYPE,SIZE,RO,RM,SERIAL,MOUNTPOINTS,FSTYPE"]
-        )["blockdevices"]
-    )
+def inventory(*, require_mounts: bool = True) -> list[JsonObject]:
+    # Older lsblk (including Debian 11) lacks MOUNTPOINTS. Ordinary root
+    # discovery never needs it. Rescue cleanup still requires the full list.
+    columns = "NAME,PATH,TYPE,SIZE,RO,RM,SERIAL,FSTYPE"
+    if require_mounts:
+        columns += ",MOUNTPOINTS"
+    devices = list(json_command(["lsblk", "-b", "-p", "-J", "-o", columns])["blockdevices"])
     for device in descendants(devices):
         if device.get("fstype") == "linux_raid_member":
             metadata = dict(
@@ -42,18 +45,62 @@ def inventory() -> list[JsonObject]:
     return devices
 
 
-def stable_disk(disk: JsonObject) -> JsonObject:
-    ids = sorted(
-        path
-        for path in Path("/dev/disk/by-id").iterdir()
-        if str(path.resolve()) == disk["path"] and "-part" not in path.name
-    )
-    if not ids:
+def disk_link(kind: str, target: str) -> str | None:
+    directory = DISK_LINKS / kind
+    if directory.is_dir():
+        # A virtio device can expose both pci- and virtio-pci- aliases.
+        for path in sorted(directory.iterdir()):
+            if path.is_symlink() and str(path.resolve()) == target:
+                return str(path)
+    return None
+
+
+def stable_disk(
+    disk: JsonObject,
+    *,
+    roots: list[JsonObject] | None = None,
+    devices: list[JsonObject] | None = None,
+) -> JsonObject:
+    by_id = disk_link("by-id", disk["path"])
+    if by_id:
+        return {**disk, "byId": by_id}
+    # Never infer the target of an explicit serial, rescue or workload request.
+    if not roots or not devices or (disk.get("serial") or "").strip():
         raise ProvisioningError("selected disk needs a stable /dev/disk/by-id identity")
-    return {**disk, "byId": str(ids[0])}
+    disks = [d for d in devices if d["type"] == "disk"]
+    parents = {d["path"] for d in roots if d["type"] == "disk"}
+    parts = {d["path"] for d in roots if d["type"] == "part"}
+    if (
+        len(disks) != 1
+        or disks[0]["path"] != disk["path"]
+        or parents != {disk["path"]}
+        or len(parts) != 1
+        or disk.get("ro")
+        or disk.get("rm")
+    ):
+        raise ProvisioningError(
+            "a disk without a serial requires one fixed disk and one root partition"
+        )
+    # The slot can be reused. Pin the old partition independently, including
+    # when the source filesystem is an LV on a single partition.
+    by_path = disk_link("by-path", disk["path"])
+    source_part = disk_link("by-partuuid", parts.pop())
+    if not by_path or not source_part:
+        raise ProvisioningError("a disk without a serial requires a by-path link and root PARTUUID")
+    return {**disk, "byPath": by_path, "sourcePart": source_part}
+
+
+def system_disk_link(disk: JsonObject) -> str:
+    if "byId" in disk and "byPath" not in disk:
+        return str(disk["byId"])
+    if "byPath" in disk and "byId" not in disk and disk.get("sourcePart"):
+        return str(disk["byPath"])
+    raise ProvisioningError("incomplete or ambiguous system disk identity")
 
 
 def workload_disks(serials: list[str]) -> list[JsonObject]:
+    if not serials:
+        return []
     disks = [disk for disk in inventory() if disk["type"] == "disk"]
     return [
         stable_disk({key: disk[key] for key in ("path", "serial", "size")})
