@@ -10,10 +10,13 @@ import * as path from "path";
 import chalk from "chalk";
 import { input, checkbox } from "@inquirer/prompts";
 import { initAws } from "./init-aws";
+import { initStarter } from "./init-starter";
 
 export interface InitOptions {
-  /** Management cluster cloud: 'gcp' (default) or 'aws'. */
+  /** Full cloud deployment (gcp or aws) or existing baremetal hosts. */
   provider?: string;
+  minimal?: boolean;
+  host?: string[];
   project?: string;
   region?: string;
   domain?: string;
@@ -1204,6 +1207,17 @@ export async function init(options: InitOptions): Promise<void> {
     throw new Error(
       "config.ts already exists in this directory. Remove it to re-initialize.",
     );
+  }
+
+  if (options.provider !== undefined && !["gcp", "aws", "baremetal"].includes(options.provider)) {
+    throw new Error("Unknown provider. Choose gcp, aws or baremetal.");
+  }
+  if (options.host?.length && options.provider !== "baremetal") {
+    throw new Error("--host requires --provider baremetal.");
+  }
+  if (options.provider === "baremetal" || options.minimal) {
+    initStarter(options, outputDir);
+    return;
   }
 
   // AWS variant scaffolds a self-contained GitOps subtree (the single source of
